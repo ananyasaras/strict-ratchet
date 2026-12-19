@@ -1,0 +1,10 @@
+
+.env
+runs/tmp
+node_modules
+scout/clones
+coverage
+dist
+*.sqlite
+*.sqlite-journal
+.scannerwork
