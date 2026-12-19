@@ -247,7 +247,7 @@ export interface RequeueOpts {
 }
 
 /**
- * Resets one parked item to queued and removes its stale worktree, branch and saved context.
+ * Resets one parked (or pr_for_human) item to queued and removes its stale worktree, branch and saved context.
  * Only paths under the absolute state dir are touched.
  */
 export async function requeueItem(opts: RequeueOpts, exec: Exec, log: RunLog): Promise<{ file: string; removedWorktree: boolean }> {
@@ -261,7 +261,7 @@ export async function requeueItem(opts: RequeueOpts, exec: Exec, log: RunLog): P
     const ctx = JSON.parse(readFileSync(ctxPath, "utf8")) as { repo: string; file: string; branch: string };
     const entry = ledger.list().find((l) => l.repo === ctx.repo && l.file === ctx.file);
     if (!entry) throw new UsageError(`no ledger entry for ${ctx.repo}/${ctx.file}`);
-    if (entry.state !== "parked") throw new UsageError(`${ctx.file} is ${entry.state}, only parked items can be requeued`);
+    if (entry.state !== "parked" && entry.state !== "pr_for_human") throw new UsageError(`${ctx.file} is ${entry.state}, only parked or pr_for_human items can be requeued`);
     const wt = join(state, "worktrees", opts.fileId);
     const clone = join(state, "clones", ctx.repo.replace("/", "__"));
     const had = existsSync(wt);
@@ -272,6 +272,11 @@ export async function requeueItem(opts: RequeueOpts, exec: Exec, log: RunLog): P
     }
     rmSync(wt, { recursive: true, force: true });
     for (const ext of ["json", "cp.json"]) rmSync(join(state, "items", `${opts.fileId}.${ext}`), { force: true });
+    if (existsSync(join(clone, ".git"))) {
+      // Our own branch only: a stale remote history would reject the next normal push.
+      await exec("git", ["-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential", "push", "origin", "--delete", `ratchet/${opts.fileId}`], { cwd: clone });
+    }
+    if (entry.state === "pr_for_human") ledger.transition(entry.id, "parked");
     ledger.transition(entry.id, "queued");
     log.append("item.requeued", { fileId: opts.fileId, repo: ctx.repo, file: ctx.file, removedWorktree: had });
     return { file: ctx.file, removedWorktree: had };
