@@ -1,11 +1,11 @@
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { PROJECT_ROOT, resolveStateDir } from "../src/config.js";
 import { createOmega } from "@future-agi/omega-core";
 import { describe, expect, it } from "vitest";
-import { initFork, render, requireSonarKey, runFork, UsageError, type RunOpts } from "../src/commands.js";
+import { initFork, RATCHET_SCRIPT, render, requireSonarKey, runFork, UsageError, type RunOpts } from "../src/commands.js";
 import { TirionLauncher } from "../src/fixer.js";
 import { GhOps } from "../src/gh.js";
 import { GitOps } from "../src/git.js";
@@ -176,37 +176,30 @@ describe("commands", () => {
     expect(main).toBe("1");
   });
 
-  it("refuses to force-push a non-ratchet branch", async () => {
-    const origin = makeOrigin();
-    const fake = fakeExec(origin.url);
-    const dir = mkdtempSync(join(tmpdir(), "guard-"));
-    const g = new GitOps(fake.exec);
-    await g.ensureClone(`${origin.url}.git`, join(dir, "c"));
-    await g.ensureWorktree(join(dir, "c"), join(dir, "w"), "main2", "main");
-    await g.push(join(dir, "w"), "main2");
-    writeFileSync(join(dir, "w", "x"), "1");
-    await g.commitFile(join(dir, "w"), "x", "m");
-    await g.resetToBase(join(dir, "w"), "main");
-    writeFileSync(join(dir, "w", "y"), "1");
-    await g.commitFile(join(dir, "w"), "y", "m");
-    await expect(g.push(join(dir, "w"), "main2", true)).rejects.toThrow(/non-ratchet/);
-  });
-
-  it("the check script counts strict-only errors, skips .github/, and --count matches the CI mode", () => {
+  it("the ratchet script counts strict-only errors, skips .github/, and the count mode matches the CI mode", () => {
     const dir = mkdtempSync(join(tmpdir(), "script-"));
     mkdirSync(join(dir, ".github"));
     writeFileSync(join(dir, "package.json"), "{}");
     symlinkSync(join(PROJECT_ROOT, "node_modules"), join(dir, "node_modules"));
-    writeFileSync(join(dir, "tsconfig.json"), JSON.stringify({ compilerOptions: { target: "es2020", module: "commonjs", noEmit: true, allowJs: true, checkJs: true }, include: ["**/*"] }));
+    writeFileSync(join(dir, "tsconfig.json"), JSON.stringify({ compilerOptions: { target: "es2020", module: "commonjs", noEmit: true }, include: ["**/*.ts"] }));
     writeFileSync(join(dir, "a.ts"), SRC);
     writeFileSync(join(dir, ".github", "b.ts"), SRC);
-    copyFileSync(join(PROJECT_ROOT, "templates/fork/ratchet-check.mjs"), join(dir, ".github", "ratchet-check.mjs"));
-    const run = (...a: string[]) => execFileSync("node", [".github/ratchet-check.mjs", ...a], { cwd: dir }).toString();
-    expect(run("--count").trim()).toBe("1");
+    const run = (pre = "") => execFileSync("bash", ["-c", `${pre}\n${RATCHET_SCRIPT}`], { cwd: dir }).toString();
+    expect(run("RATCHET_COUNT_ONLY=1").trim()).toBe("1");
     writeFileSync(join(dir, ".github", "ratchet-baseline.json"), JSON.stringify({ total: 1 }));
     expect(run()).toBe("strict-only errors: 1 (baseline 1)\n");
     writeFileSync(join(dir, ".github", "ratchet-baseline.json"), JSON.stringify({ total: 0 }));
     expect(() => run()).toThrow();
+  });
+
+  it("renders the same script into the workflow, with no linted JS added", async () => {
+    const origin = makeOrigin();
+    const stateDir = mkdtempSync(join(tmpdir(), "yml-"));
+    await initFork(opts(stateDir), fakeExec(origin.url).exec, new RunLog(join(stateDir, "l.jsonl")), 5);
+    const files = execFileSync("git", ["-C", origin.bare, "ls-tree", "-r", "--name-only", "ratchet/init-ci"]).toString();
+    expect(files).not.toMatch(/\.mjs|\.cjs/);
+    const yml = execFileSync("git", ["-C", origin.bare, "show", "ratchet/init-ci:.github/workflows/ratchet-ci.yml"]).toString();
+    expect(yml).toContain(RATCHET_SCRIPT.split("\n").join("\n          "));
   });
 
   it("init-fork is idempotent from another cwd, over stale worktree dirs and branches", async () => {

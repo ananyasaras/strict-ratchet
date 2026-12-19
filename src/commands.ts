@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { TirionLauncher } from "./fixer.js";
@@ -66,8 +66,25 @@ export interface InitForkResult {
   skipped: boolean;
 }
 
-async function countWithCheck(exec: Exec, wt: string): Promise<number> {
-  const r = await exec("node", [".github/ratchet-check.mjs", "--count"], { cwd: wt, timeoutMs: 600_000 });
+/**
+ * The ratchet check, as a shell script. It is rendered verbatim into the workflow's step and run unchanged by
+ * init-fork (with RATCHET_COUNT_ONLY=1) to compute the baseline, so CI and baseline always use the same command.
+ * Strict-only errors = (tsc --strict errors) - (tsc errors under the repo's own config), .github/ excluded.
+ */
+export const RATCHET_SCRIPT = [
+  `count() { npx --no-install tsc --noEmit --pretty false "$@" | grep 'error TS' | grep -vc '^\\.github/' || true; }`,
+  `strict=$(count --strict)`,
+  `base=$(count)`,
+  `only=$((strict - base))`,
+  `if [ "$only" -lt 0 ]; then only=0; fi`,
+  `if [ "\${RATCHET_COUNT_ONLY:-}" = 1 ]; then echo "$only"; exit 0; fi`,
+  `baseline=$(sed -E 's/.*"total": *([0-9]+).*/\\1/' .github/ratchet-baseline.json)`,
+  `echo "strict-only errors: $only (baseline $baseline)"`,
+  `if [ "$only" -gt "$baseline" ]; then echo "Ratchet check failed: strict-only errors rose." >&2; exit 1; fi`,
+].join("\n");
+
+async function countStrictOnly(exec: Exec, wt: string): Promise<number> {
+  const r = await exec("bash", ["-c", `RATCHET_COUNT_ONLY=1\n${RATCHET_SCRIPT}`], { cwd: wt, timeoutMs: 600_000 });
   const n = Number(r.stdout.trim());
   if (r.code !== 0 || !Number.isInteger(n)) throw new UsageError(`baseline count failed: ${(r.stderr || r.stdout).trim().slice(0, 200)}`);
   return n;
@@ -91,7 +108,8 @@ export async function initFork(opts: CommonOpts, exec: Exec, log: RunLog, baseli
   const wt = join(opts.stateDir, "worktrees", "init-ci");
   const branch = "ratchet/init-ci";
   await git.ensureWorktree(repoDir, wt, branch, base);
-  await git.resetToBase(wt, base);
+  // A rerun continues our own PR branch (a normal fast-forward push), never a rebuild of it.
+  if ((await git.remoteSha(wt, branch)) !== undefined) await git.resetTo(wt, `origin/${branch}`);
 
   const pkg = JSON.parse(readFileSync(join(wt, "package.json"), "utf8")) as { scripts?: Record<string, string> };
   const hasTests = Boolean(pkg.scripts?.["test"]);
@@ -101,6 +119,7 @@ export async function initFork(opts: CommonOpts, exec: Exec, log: RunLog, baseli
     TEST_CMD: hasTests ? "npm test -- --coverage --coverageReporters=lcov --coverageReporters=text" : "echo no test script",
     SONAR_ORG: opts.sonarOrg,
     SONAR_PROJECT_KEY: opts.sonarProjectKey,
+    RATCHET_SCRIPT: RATCHET_SCRIPT.split("\n").join("\n          "),
   };
   const put = (name: string, dest: string, rendered: boolean) => {
     const target = join(wt, dest);
@@ -109,17 +128,21 @@ export async function initFork(opts: CommonOpts, exec: Exec, log: RunLog, baseli
     else copyFileSync(join(TEMPLATES, name), target);
   };
   put("ratchet-ci.yml", ".github/workflows/ratchet-ci.yml", true);
-  put("ratchet-check.mjs", ".github/ratchet-check.mjs", false);
   // The baseline comes from the exact script and install CI runs, never from our own TypeScript.
-  const total = baselineTotal ?? (await countWithCheck(exec, wt));
+  const total = baselineTotal ?? (await countStrictOnly(exec, wt));
   writeFileSync(join(wt, ".github/ratchet-baseline.json"), JSON.stringify({ total }) + "\n");
-  const files = [".github/workflows/ratchet-ci.yml", ".github/ratchet-check.mjs", ".github/ratchet-baseline.json"];
+  const files = [".github/workflows/ratchet-ci.yml", ".github/ratchet-baseline.json"];
+  const legacy = join(wt, ".github/ratchet-check.mjs");
+  if (existsSync(legacy)) {
+    rmSync(legacy);
+    files.push(".github/ratchet-check.mjs");
+  }
   if (!existsSync(join(wt, "sonar-project.properties"))) {
     put("sonar-project.properties", "sonar-project.properties", true);
     files.push("sonar-project.properties");
   }
   await git.commitFile(wt, files, "Add ratchet CI workflow and SonarQube config");
-  const pushed = await git.push(wt, branch, true);
+  const pushed = await git.push(wt, branch);
   const { pr, created } = await gh.ensurePr(fork.nameWithOwner, branch, base, "Add ratchet CI workflow", "Adds build, tests with coverage, a ratchet check and a SonarQube scan.");
   log.append("init_fork.pr", { repo: fork.nameWithOwner, pr: pr.number, url: pr.url, created, pushed, baseline: total });
   return { prUrl: pr.url, skipped: false };

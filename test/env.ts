@@ -47,7 +47,7 @@ export function fakeExec(url: string, o: FakeOpts = {}) {
   const pr = { number: 7, url: "https://example.invalid/pull/7", state: "OPEN" };
   const exec: Exec = async (cmd, args, opts) => {
     if (cmd === "npm") return ok();
-    if (cmd === "node") return ok("3\n");
+    if (cmd === "bash") return ok("3\n");
     if (cmd === "tirion") {
       state.tirionCalls += 1;
       return (o.tirion ?? fixAndReport)(opts?.cwd ?? "", state.tirionCalls);

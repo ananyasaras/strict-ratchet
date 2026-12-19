@@ -27,7 +27,8 @@ jobs:
       - name: Tests with coverage
         run: {{TEST_CMD}}
       - name: Ratchet check (strict-only errors must not rise)
-        run: node .github/ratchet-check.mjs
+        run: |
+          {{RATCHET_SCRIPT}}
       - name: SonarQube scan
         uses: sonarsource/sonarqube-scan-action@v6
         env:
