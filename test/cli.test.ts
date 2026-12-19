@@ -1,18 +1,68 @@
 import { describe, expect, it } from "vitest";
-import { COMMANDS, main } from "../src/cli.js";
+import { COMMANDS, commonOpts, main, type CliDeps } from "../src/cli.js";
+import type { RunOpts } from "../src/commands.js";
+
+const report = (kind?: "merged" | "parked") => ({
+  fork: "me/fork",
+  items: kind ? [{ fileId: "x", file: "a.ts", outcome: { state: undefined, stop: { kind, reason: "r" }, costUsd: 0, prUrl: undefined, waitUntil: undefined } }] : [],
+});
+
+function deps(kind?: "merged" | "parked", seen: RunOpts[] = []): CliDeps {
+  return {
+    env: { GITHUB_OWNER: "me", SONAR_ORG: "org", SONAR_FORK_PROJECT_KEY: "key" },
+    initFork: async (o) => {
+      seen.push({ ...o, maxItems: 0, wait: false });
+      return { prUrl: "https://x/pull/1", skipped: false };
+    },
+    run: async (o) => {
+      seen.push(o);
+      return report(kind);
+    },
+  };
+}
+
+const call = async (argv: string[], d: CliDeps = deps()) => {
+  const lines: string[] = [];
+  const code = await main(argv, (l) => lines.push(l), d);
+  return { code, lines };
+};
 
 describe("cli", () => {
-  it.each(COMMANDS)("%s is a stub that exits 0", (cmd) => {
-    const lines: string[] = [];
-    expect(main([cmd], (l) => lines.push(l))).toBe(0);
-    expect(lines).toEqual([`${cmd}: not implemented`]);
+  it.each(["harvest", "night", "plug-test", "report"] as const)("%s is still a stub", async (cmd) => {
+    expect(COMMANDS).toContain(cmd);
+    expect(await call([cmd])).toEqual({ code: 0, lines: [`${cmd}: not implemented`] });
   });
-  it("prints usage and exits 2 on unknown command", () => {
-    const lines: string[] = [];
-    expect(main(["nope"], (l) => lines.push(l))).toBe(2);
-    expect(lines[0]).toContain("Usage");
+  it("prints usage on no command (0) or an unknown one (2)", async () => {
+    expect((await call([])).code).toBe(0);
+    const bad = await call(["nope"]);
+    expect(bad.code).toBe(2);
+    expect(bad.lines[0]).toContain("Usage");
   });
-  it("prints usage and exits 0 with no command", () => {
-    expect(main([], () => undefined)).toBe(0);
+  it("init-fork reports the PR", async () => {
+    const seen: RunOpts[] = [];
+    const r = await call(["init-fork", "--repo", "me/fork"], deps(undefined, seen));
+    expect(r.lines).toEqual(["init-fork: PR https://x/pull/1"]);
+    expect(seen[0]).toMatchObject({ owner: "me", sonarOrg: "org", sonarProjectKey: "key" });
+  });
+  it("run exits 0 when merged, 3 when not, 0 when nothing to do", async () => {
+    const argv = ["run", "--repo", "me/fork", "--max-items", "1"];
+    expect((await call(argv, deps("merged"))).code).toBe(0);
+    expect((await call(argv, deps("parked"))).code).toBe(3);
+    expect((await call(argv, deps())).code).toBe(0);
+  });
+  it("maps usage errors to 2 and other errors to 1", async () => {
+    expect((await call(["run"])).code).toBe(2);
+    expect((await call(["run", "--repo", "a/b", "--max-items", "0"])).code).toBe(2);
+    const boom: CliDeps = {
+      ...deps(),
+      run: async () => {
+        throw new Error("boom");
+      },
+    };
+    expect(await call(["run", "--repo", "a/b"], boom)).toEqual({ code: 1, lines: ["run: boom"] });
+  });
+  it("parses flags, with env fallbacks", () => {
+    const o = commonOpts(["--repo", "me/f", "--sonar-project", "k2", "--state-dir", "s", "--wait"], {});
+    expect(o).toMatchObject({ repo: "me/f", owner: "me", sonarProjectKey: "k2", stateDir: "s", wait: true, maxItems: 1, sonarOrg: "" });
   });
 });

@@ -8,3 +8,4 @@ dist
 *.sqlite
 *.sqlite-journal
 .scannerwork
+runs/state

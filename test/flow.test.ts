@@ -1,0 +1,213 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createOmega } from "@future-agi/omega-core";
+import { describe, expect, it } from "vitest";
+import { initFork, render, requireSonarKey, runFork, UsageError, type RunOpts } from "../src/commands.js";
+import { TirionLauncher } from "../src/fixer.js";
+import { GhOps } from "../src/gh.js";
+import { GitOps } from "../src/git.js";
+import { fileId } from "../src/harvest/harvest.js";
+import { processItem, detectCmds, type FlowDeps } from "../src/item/flow.js";
+import { Ledger } from "../src/ledger/ledger.js";
+import { RunLog } from "../src/log/runLog.js";
+import { RunRecorder } from "../src/omega/runRecorder.js";
+import { SonarClient } from "../src/sonar.js";
+import { fakeExec, fixAndReport, forkInfo, makeOrigin, ok, type FakeOpts } from "./env.js";
+
+const gateFetch = (status: string) => async () => ({ ok: true, status: 200, json: async () => ({ projectStatus: { status } }) });
+const item = { fileId: fileId("me/fork", "a.ts"), repo: "me/fork", file: "a.ts", strictErrors: 1 };
+
+async function setup(o: FakeOpts, gate: string, clock = { now: new Date("2026-12-19T12:00:00Z") }) {
+  const origin = makeOrigin();
+  const fake = fakeExec(origin.url, o);
+  const stateDir = mkdtempSync(join(tmpdir(), "flow-"));
+  const git = new GitOps(fake.exec);
+  const repoDir = join(stateDir, "clone");
+  await git.ensureClone(`${origin.url}.git`, repoDir);
+  const ledger = new Ledger();
+  ledger.enqueue("me/fork", "a.ts");
+  const deps: FlowDeps = {
+    ledger,
+    log: new RunLog(join(stateDir, "log.jsonl")),
+    git,
+    gh: new GhOps(fake.exec),
+    sonar: new SonarClient("k", undefined, gateFetch(gate)),
+    tirion: new TirionLauncher(fake.exec, "tirion"),
+    exec: fake.exec,
+    recorder: new RunRecorder(createOmega({}).runtime),
+    fork: forkInfo(origin.url),
+    repoDir,
+    stateDir,
+    now: () => clock.now,
+    sleep: async () => undefined,
+    gateTimeoutMs: 0,
+    pollMs: 1,
+  };
+  const state = () => ledger.list()[0]?.state;
+  return { deps, fake, origin, clock, state, stateDir };
+}
+
+const limitThenFix = (cwd: string, call: number) =>
+  call === 1
+    ? { code: 1, stdout: JSON.stringify({ outcome: { status: "failed" }, error: "usage limit reached, resets at 2026-12-20T00:00:00Z" }), stderr: "" }
+    : fixAndReport(cwd);
+
+describe("per-item workflow", () => {
+  it("fixes, verifies, opens a PR, passes the gate and merges", async () => {
+    const s = await setup({}, "OK");
+    const out = await processItem(item, s.deps);
+    expect(out.stop?.kind).toBe("merged");
+    expect(out.costUsd).toBe(0.5);
+    expect(out.prUrl).toContain("/pull/7");
+    expect(s.state()).toBe("merged");
+    expect(s.fake.state.merged).toBe(true);
+    const branches = execFileSync("git", ["-C", s.origin.bare, "branch", "--list", `ratchet/${item.fileId}`]).toString();
+    expect(branches).toContain(item.fileId);
+  });
+
+  it("retries once with Sonar issues, then parks on a second gate failure", async () => {
+    const s = await setup({}, "ERROR");
+    const out = await processItem(item, s.deps);
+    expect(out.stop).toMatchObject({ kind: "parked", reason: "gate failed twice" });
+    expect(out.costUsd).toBe(1);
+    expect(s.state()).toBe("parked");
+    expect(s.fake.state.tirionCalls).toBe(2);
+  });
+
+  it("hands to a human when the gate gives no verdict or CI is red", async () => {
+    const none = await setup({}, "NONE");
+    expect((await processItem(item, none.deps)).stop?.kind).toBe("human");
+    expect(none.state()).toBe("pr_for_human");
+    const red = await setup({ ci: "FAILURE" }, "OK");
+    const out = await processItem(item, red.deps);
+    expect(out.stop).toMatchObject({ kind: "human", reason: "CI red" });
+    expect(red.fake.state.merged).toBe(false);
+  });
+
+  it("parks when the fixer fails or the verifier rejects the change", async () => {
+    const failed = await setup({ tirion: () => ({ code: 1, stdout: "", stderr: "boom" }) }, "OK");
+    expect((await processItem(item, failed.deps)).stop?.reason).toContain("fixer failed");
+    expect(failed.state()).toBe("parked");
+    const noop = await setup({ tirion: () => ok("{}") }, "OK");
+    expect((await processItem(item, noop.deps)).stop?.reason).toContain("file still has strict errors");
+    expect(noop.fake.state.created).toBe(false);
+  });
+
+  it("waits for a reported usage-limit reset, logs provider_wait, then resumes", async () => {
+    const s = await setup({ tirion: limitThenFix }, "OK");
+    const first = await processItem(item, s.deps);
+    expect(first.stop?.kind).toBe("wait");
+    expect(first.waitUntil).toBe("2026-12-20T00:00:00Z");
+    expect(s.state()).toBe("waiting_for_reset");
+    const again = await processItem(item, s.deps);
+    expect(again.stop?.reason).toContain("waiting for reset");
+    expect(s.fake.state.tirionCalls).toBe(1);
+    s.clock.now = new Date("2026-12-21T00:00:00Z");
+    const done = await processItem(item, s.deps);
+    expect(done.stop?.kind).toBe("merged");
+    expect(s.state()).toBe("merged");
+  });
+
+  it("uses a default wait when the limit reports no reset time", async () => {
+    const s = await setup({ tirion: () => ({ code: 1, stdout: "", stderr: "quota exceeded" }) }, "OK");
+    const out = await processItem(item, s.deps);
+    expect(out.waitUntil).toBe("2026-12-19T17:00:00.000Z");
+  });
+
+  it("detects build and test scripts", () => {
+    expect(detectCmds("/nonexistent")).toEqual({ build: undefined, test: undefined });
+  });
+});
+
+describe("commands", () => {
+  const opts = (stateDir: string, extra: Partial<RunOpts> = {}): RunOpts => ({
+    repo: "me/fork",
+    owner: "me",
+    stateDir,
+    sonarOrg: "org",
+    sonarProjectKey: "key",
+    maxItems: 1,
+    wait: false,
+    ...extra,
+  });
+
+  it("renders templates and rejects placeholder keys", () => {
+    expect(render("a {{X}} {{Y}}", { X: "1" })).toBe("a 1 {{Y}}");
+    expect(() => requireSonarKey("<PUT KEY HERE>")).toThrow(UsageError);
+    expect(() => requireSonarKey("")).toThrow(UsageError);
+    expect(() => requireSonarKey("org_repo")).not.toThrow();
+  });
+
+  it("init-fork opens one PR on the fork and is idempotent", async () => {
+    const origin = makeOrigin();
+    const fake = fakeExec(origin.url);
+    const stateDir = mkdtempSync(join(tmpdir(), "init-"));
+    const log = new RunLog(join(stateDir, "l.jsonl"));
+    const r = await initFork(opts(stateDir), fake.exec, log);
+    expect(r).toMatchObject({ skipped: false, prUrl: expect.stringContaining("/pull/7") });
+    const branches = execFileSync("git", ["-C", origin.bare, "branch"]).toString();
+    expect(branches).toContain("ratchet/init-ci");
+    const files = execFileSync("git", ["-C", origin.bare, "ls-tree", "-r", "--name-only", "ratchet/init-ci"]).toString();
+    expect(files).toContain(".github/workflows/ratchet-ci.yml");
+    expect(files).toContain("sonar-project.properties");
+    await initFork(opts(stateDir), fake.exec, log, 5);
+    const present = fakeExec(origin.url, { workflowPresent: true });
+    expect((await initFork(opts(stateDir), present.exec, log)).skipped).toBe(true);
+  });
+
+  it("refuses a non-fork or a foreign owner", async () => {
+    const origin = makeOrigin();
+    const fake = fakeExec(origin.url);
+    const stateDir = mkdtempSync(join(tmpdir(), "own-"));
+    await expect(initFork(opts(stateDir, { owner: "someone-else" }), fake.exec, new RunLog(join(stateDir, "l")))).rejects.toThrow(/not owned/);
+    const notFork: typeof fake.exec = async (cmd, args, o) =>
+      cmd === "gh" && args[0] === "repo" ? ok(JSON.stringify({ nameWithOwner: "me/fork", url: "u", isFork: false })) : fake.exec(cmd, args, o);
+    await expect(initFork(opts(stateDir), notFork, new RunLog(join(stateDir, "l")))).rejects.toThrow(/not a fork/);
+  });
+
+  it("run: harvest, triage, fix, PR, gate and merge one item", async () => {
+    const origin = makeOrigin();
+    const fake = fakeExec(origin.url);
+    const stateDir = mkdtempSync(join(tmpdir(), "run-"));
+    const report = await runFork(opts(stateDir), {
+      exec: fake.exec,
+      classifier: { classify: async () => "park" },
+      sonar: new SonarClient("key", undefined, gateFetch("OK")),
+      tirion: new TirionLauncher(fake.exec, "tirion"),
+      sleep: async () => undefined,
+      gateTimeoutMs: 0,
+      pollMs: 1,
+    });
+    expect(report.items).toHaveLength(1);
+    expect(report.items[0]?.file).toBe("a.ts");
+    expect(report.items[0]?.outcome.stop?.kind).toBe("merged");
+    expect(fake.state.merged).toBe(true);
+    const again = await runFork(opts(stateDir), { exec: fake.exec, classifier: { classify: async () => "park" }, sonar: new SonarClient("key", undefined, gateFetch("OK")), tirion: new TirionLauncher(fake.exec, "tirion") });
+    expect(again.items).toEqual([]);
+  });
+
+  it("run --wait sleeps until the reset and retries", async () => {
+    const origin = makeOrigin();
+    const fake = fakeExec(origin.url, { tirion: limitThenFix });
+    const stateDir = mkdtempSync(join(tmpdir(), "wait-"));
+    const clock = { now: new Date("2026-12-19T12:00:00Z") };
+    let slept = 0;
+    const report = await runFork(opts(stateDir, { wait: true }), {
+      exec: fake.exec,
+      classifier: { classify: async () => "park" },
+      sonar: new SonarClient("key", undefined, gateFetch("OK")),
+      tirion: new TirionLauncher(fake.exec, "tirion"),
+      now: () => clock.now,
+      sleep: async (ms) => {
+        slept = ms;
+        clock.now = new Date("2026-12-21T00:00:00Z");
+      },
+      gateTimeoutMs: 0,
+      pollMs: 1,
+    });
+    expect(slept).toBe(12 * 3600_000);
+    expect(report.items[0]?.outcome.stop?.kind).toBe("merged");
+  });
+});

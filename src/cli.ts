@@ -1,5 +1,11 @@
 #!/usr/bin/env node
+import { existsSync, readFileSync } from "node:fs";
+import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
+import { initFork, runFork, UsageError, type CommonOpts, type InitForkResult, type RunOpts, type RunReport } from "./commands.js";
+import { parseEnv } from "./config.js";
+import { realExec } from "./exec.js";
+import { RunLog, defaultLogPath } from "./log/runLog.js";
 
 export const COMMANDS = ["init-fork", "harvest", "run", "night", "plug-test", "report"] as const;
 export type Command = (typeof COMMANDS)[number];
@@ -8,17 +14,75 @@ function isCommand(value: string | undefined): value is Command {
   return (COMMANDS as readonly string[]).includes(value ?? "");
 }
 
-/** Returns the process exit code. All commands are stubs in M1. */
-export function main(argv: string[], out: (line: string) => void = console.log): number {
-  const [cmd] = argv;
+export interface CliDeps {
+  initFork(opts: CommonOpts): Promise<InitForkResult>;
+  run(opts: RunOpts): Promise<RunReport>;
+  env: Record<string, string | undefined>;
+}
+
+function defaultDeps(): CliDeps {
+  const fileEnv = existsSync(".env") ? parseEnv(readFileSync(".env", "utf8")) : {};
+  return {
+    env: { ...fileEnv, ...process.env },
+    initFork: (o) => initFork(o, realExec, new RunLog(defaultLogPath(new Date(), `${o.stateDir}/logs`))),
+    run: (o) => runFork(o, { exec: realExec }),
+  };
+}
+
+export function commonOpts(argv: string[], env: Record<string, string | undefined>): RunOpts {
+  const { values } = parseArgs({
+    args: argv,
+    options: {
+      repo: { type: "string" },
+      owner: { type: "string" },
+      "max-items": { type: "string" },
+      "sonar-org": { type: "string" },
+      "sonar-project": { type: "string" },
+      "state-dir": { type: "string" },
+      wait: { type: "boolean" },
+    },
+  });
+  if (!values.repo) throw new UsageError("--repo <owner/fork> is required");
+  const owner = values.owner ?? env["GITHUB_OWNER"] ?? values.repo.split("/")[0] ?? "";
+  const maxItems = Number(values["max-items"] ?? "1");
+  if (!Number.isInteger(maxItems) || maxItems < 1) throw new UsageError("--max-items must be a positive integer");
+  return {
+    repo: values.repo,
+    owner,
+    stateDir: values["state-dir"] ?? "runs/state",
+    sonarOrg: values["sonar-org"] ?? env["SONAR_ORG"] ?? "",
+    sonarProjectKey: values["sonar-project"] ?? env["SONAR_FORK_PROJECT_KEY"] ?? "",
+    maxItems,
+    wait: values.wait ?? false,
+  };
+}
+
+/** Returns the process exit code. Only init-fork and run do work; the other commands are stubs. */
+export async function main(argv: string[], out: (line: string) => void = console.log, deps: CliDeps = defaultDeps()): Promise<number> {
+  const [cmd, ...rest] = argv;
   if (!isCommand(cmd)) {
-    out(`Usage: strict-ratchet <${COMMANDS.join("|")}>`);
+    out(`Usage: ratchet <${COMMANDS.join("|")}>`);
     return cmd === undefined ? 0 : 2;
+  }
+  try {
+    if (cmd === "init-fork") {
+      const r = await deps.initFork(commonOpts(rest, deps.env));
+      out(r.skipped ? "init-fork: workflow already present, nothing to do" : `init-fork: PR ${r.prUrl ?? ""}`);
+      return 0;
+    }
+    if (cmd === "run") {
+      const r = await deps.run(commonOpts(rest, deps.env));
+      out(JSON.stringify(r, null, 2));
+      return r.items.some((i) => i.outcome.stop?.kind === "merged") ? 0 : r.items.length === 0 ? 0 : 3;
+    }
+  } catch (e) {
+    out(`${cmd}: ${e instanceof Error ? e.message : String(e)}`);
+    return e instanceof UsageError ? 2 : 1;
   }
   out(`${cmd}: not implemented`);
   return 0;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  process.exitCode = main(process.argv.slice(2));
+  process.exitCode = await main(process.argv.slice(2));
 }

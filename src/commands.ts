@@ -1,0 +1,201 @@
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { TirionLauncher } from "./fixer.js";
+import type { Exec } from "./exec.js";
+import { GhOps, type RepoInfo } from "./gh.js";
+import { GitOps } from "./git.js";
+import { harvestRepo, type HarvestItem } from "./harvest/harvest.js";
+import { processItem, type FlowDeps, type ItemOutcome } from "./item/flow.js";
+import { Ledger } from "./ledger/ledger.js";
+import { RunLog, defaultLogPath } from "./log/runLog.js";
+import { RunRecorder } from "./omega/runRecorder.js";
+import { runTriagePipeline } from "./omega/pipeline.js";
+import { openQueue } from "./omega/queue.js";
+import { SonarClient } from "./sonar.js";
+import { OllamaClassifier, type Classifier } from "./triage/classifier.js";
+import { createOmega } from "@future-agi/omega-core";
+import { FileDurableRunStore } from "@future-agi/omega-core";
+
+const TEMPLATES = fileURLToPath(new URL("../templates/fork/", import.meta.url));
+
+export interface CommonOpts {
+  /** The fork, owner/name. */
+  repo: string;
+  /** The GitHub owner the fork must belong to. Upstream is never touched. */
+  owner: string;
+  stateDir: string;
+  sonarOrg: string;
+  sonarProjectKey: string;
+}
+
+export class UsageError extends Error {}
+
+const PLACEHOLDER = /<.*>|^$/;
+
+export function requireSonarKey(key: string): void {
+  if (PLACEHOLDER.test(key)) throw new UsageError("SonarQube project key for the fork is not set (--sonar-project or SONAR_FORK_PROJECT_KEY)");
+}
+
+/** Installs the fork's dependencies once; the harvest and the verifier need its TypeScript and types. */
+async function ensureDeps(exec: Exec, dir: string): Promise<void> {
+  if (existsSync(join(dir, "node_modules"))) return;
+  const r = await exec("npm", ["ci"], { cwd: dir, timeoutMs: 900_000 });
+  if (r.code !== 0) throw new UsageError(`npm ci failed in ${dir}: ${r.stderr.trim().slice(0, 200)}`);
+}
+
+export function render(template: string, vars: Record<string, string>): string {
+  return template.replace(/\{\{([A-Z_]+)\}\}/g, (m, k: string) => vars[k] ?? m);
+}
+
+/** The fork, verified: it must be a fork owned by `owner`. Anything else is refused. */
+export async function checkedFork(gh: GhOps, opts: CommonOpts): Promise<RepoInfo> {
+  const info = await gh.repoInfo(opts.repo);
+  if (!info.isFork) throw new UsageError(`${info.nameWithOwner} is not a fork`);
+  if (info.nameWithOwner.split("/")[0] !== opts.owner) throw new UsageError(`${info.nameWithOwner} is not owned by ${opts.owner}`);
+  return info;
+}
+
+export interface InitForkResult {
+  prUrl: string | undefined;
+  skipped: boolean;
+}
+
+/** Opens a PR on the fork that adds the CI workflow, the ratchet check and sonar-project.properties. */
+export async function initFork(opts: CommonOpts, exec: Exec, log: RunLog, baselineTotal?: number): Promise<InitForkResult> {
+  requireSonarKey(opts.sonarProjectKey);
+  const gh = new GhOps(exec);
+  const git = new GitOps(exec);
+  const fork = await checkedFork(gh, opts);
+  const base = fork.defaultBranch;
+  if (await gh.fileExists(fork.nameWithOwner, ".github/workflows/ratchet-ci.yml", base)) {
+    log.append("init_fork.skip", { repo: fork.nameWithOwner, reason: "workflow already on default branch" });
+    return { prUrl: undefined, skipped: true };
+  }
+  const repoDir = join(opts.stateDir, "clones", fork.nameWithOwner.replace("/", "__"));
+  await git.ensureClone(`${fork.url}.git`, repoDir);
+  await ensureDeps(exec, repoDir);
+  const wt = join(opts.stateDir, "worktrees", "init-ci");
+  const branch = "ratchet/init-ci";
+  await git.ensureWorktree(repoDir, wt, branch, base);
+
+  const pkg = JSON.parse(readFileSync(join(wt, "package.json"), "utf8")) as { scripts?: Record<string, string> };
+  const hasTests = Boolean(pkg.scripts?.["test"]);
+  const vars = {
+    BASE_BRANCH: base,
+    BUILD_CMD: pkg.scripts?.["build"] ? "npm run build" : "echo no build script",
+    TEST_CMD: hasTests ? "npm test -- --coverage --coverageReporters=lcov --coverageReporters=text" : "echo no test script",
+    SONAR_ORG: opts.sonarOrg,
+    SONAR_PROJECT_KEY: opts.sonarProjectKey,
+  };
+  const put = (name: string, dest: string, rendered: boolean) => {
+    const target = join(wt, dest);
+    mkdirSync(dirname(target), { recursive: true });
+    if (rendered) writeFileSync(target, render(readFileSync(join(TEMPLATES, name), "utf8"), vars));
+    else copyFileSync(join(TEMPLATES, name), target);
+  };
+  put("ratchet-ci.yml", ".github/workflows/ratchet-ci.yml", true);
+  put("ratchet-check.mjs", ".github/ratchet-check.mjs", false);
+  const total = baselineTotal ?? harvestRepo(fork.nameWithOwner, wt).items.reduce((n, i) => n + i.strictErrors, 0);
+  writeFileSync(join(wt, ".github/ratchet-baseline.json"), JSON.stringify({ total }) + "\n");
+  const files = [".github/workflows/ratchet-ci.yml", ".github/ratchet-check.mjs", ".github/ratchet-baseline.json"];
+  if (!existsSync(join(wt, "sonar-project.properties"))) {
+    put("sonar-project.properties", "sonar-project.properties", true);
+    files.push("sonar-project.properties");
+  }
+  await git.commitFile(wt, files, "Add ratchet CI workflow and SonarQube config");
+  const pushed = await git.push(wt, branch);
+  const { pr, created } = await gh.ensurePr(fork.nameWithOwner, branch, base, "Add ratchet CI workflow", "Adds build, tests with coverage, a ratchet check and a SonarQube scan.");
+  log.append("init_fork.pr", { repo: fork.nameWithOwner, pr: pr.number, url: pr.url, created, pushed, baseline: total });
+  return { prUrl: pr.url, skipped: false };
+}
+
+export interface RunOpts extends CommonOpts {
+  maxItems: number;
+  /** Sleep until a reported usage-limit reset and retry. */
+  wait: boolean;
+}
+
+export interface RunReport {
+  fork: string;
+  items: { fileId: string; file: string; outcome: ItemOutcome }[];
+}
+
+/** Items the triage marked `fix` that the ledger still has in a resumable state, in queue order. */
+export function selectItems(queue: ReturnType<typeof openQueue>, ledger: Ledger, repo: string): HarvestItem[] {
+  const resumable = new Set(["queued", "fixing", "waiting_for_reset"]);
+  return queue
+    .list({ state: "done" })
+    .filter((q) => q.result?.["outcome"] === "fix")
+    .map((q) => q.payload as unknown as HarvestItem)
+    .filter((p) => p.repo === repo)
+    .filter((p) => {
+      const e = ledger.list().find((l) => l.repo === p.repo && l.file === p.file);
+      return e !== undefined && resumable.has(e.state);
+    });
+}
+
+export interface RunDeps {
+  exec: Exec;
+  classifier?: Classifier;
+  sonar?: SonarClient;
+  tirion?: TirionLauncher;
+  sleep?: (ms: number) => Promise<void>;
+  now?: () => Date;
+  gateTimeoutMs?: number;
+  pollMs?: number;
+}
+
+/** harvest -> triage -> (per item) fix -> verify -> PR -> gate -> merge. */
+export async function runFork(opts: RunOpts, deps: RunDeps, log?: RunLog): Promise<RunReport> {
+  requireSonarKey(opts.sonarProjectKey);
+  const exec = deps.exec;
+  const gh = new GhOps(exec);
+  const git = new GitOps(exec);
+  const runLog = log ?? new RunLog(defaultLogPath(new Date(), join(opts.stateDir, "logs")));
+  const fork = await checkedFork(gh, opts);
+  mkdirSync(opts.stateDir, { recursive: true });
+  const repoDir = join(opts.stateDir, "clones", fork.nameWithOwner.replace("/", "__"));
+  await git.ensureClone(`${fork.url}.git`, repoDir);
+  await ensureDeps(exec, repoDir);
+
+  const ledger = new Ledger(join(opts.stateDir, "ledger.sqlite"));
+  const queue = openQueue(join(opts.stateDir, "queue.jsonl"));
+  const result = harvestRepo(fork.nameWithOwner, resolve(repoDir));
+  runLog.append("harvest.done", { repo: fork.nameWithOwner, items: result.items.length });
+  await runTriagePipeline([result], { ledger, queue, log: runLog, classifier: deps.classifier ?? new OllamaClassifier() });
+
+  // Omega encrypts its run store with a key file; keep it inside the (gitignored) state dir, not in $HOME.
+  process.env["OMEGA_HOME"] ??= join(resolve(opts.stateDir), "omega");
+  const app = createOmega({});
+  const recorder = new RunRecorder(app.runtime, new FileDurableRunStore(join(opts.stateDir, "runs.json")));
+  const flowDeps: FlowDeps = {
+    ledger,
+    log: runLog,
+    git,
+    gh,
+    sonar: deps.sonar ?? new SonarClient(opts.sonarProjectKey, process.env["SONAR_TOKEN"]),
+    tirion: deps.tirion ?? new TirionLauncher(exec),
+    exec,
+    recorder,
+    fork,
+    repoDir,
+    stateDir: opts.stateDir,
+    now: deps.now,
+    sleep: deps.sleep,
+    gateTimeoutMs: deps.gateTimeoutMs,
+    pollMs: deps.pollMs,
+  };
+  const report: RunReport = { fork: fork.nameWithOwner, items: [] };
+  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  for (const item of selectItems(queue, ledger, fork.nameWithOwner).slice(0, opts.maxItems)) {
+    let out = await processItem(item, flowDeps);
+    if (out.stop?.kind === "wait" && opts.wait && out.waitUntil) {
+      await sleep(Math.max(0, Date.parse(out.waitUntil) - (deps.now ?? (() => new Date()))().getTime()));
+      out = await processItem(item, flowDeps);
+    }
+    report.items.push({ fileId: item.fileId, file: item.file, outcome: out });
+  }
+  ledger.close();
+  return report;
+}

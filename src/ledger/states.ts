@@ -19,7 +19,7 @@ export const TRANSITIONS: Record<State, readonly State[]> = {
   patched: ["pushed", "parked"],
   pushed: ["pr_open", "parked"],
   pr_open: ["gate_pending", "pr_for_human", "parked"],
-  gate_pending: ["merged", "pr_for_human", "parked"],
+  gate_pending: ["merged", "pr_for_human", "parked", "fixing"],
   merged: [],
   pr_for_human: ["merged", "parked"],
   parked: ["queued"],

@@ -58,8 +58,10 @@ export async function runTriagePipeline(results: HarvestResult[], deps: Pipeline
     const { decision, approvalBlocked } = await handoff(p);
     const entry = ledger.list().find((l) => l.repo === p.repo && l.file === p.file);
     if (!entry) throw new Error(`Ledger has no item for ${p.repo}/${p.file}`);
-    // Ledger commit happens before the queue completion and the log line.
-    if (decision.outcome === "skip") {
+    // Ledger commit happens before the queue completion and the log line. Items already past `queued` stay put.
+    if (entry.state !== "queued") {
+      // already handled in an earlier run
+    } else if (decision.outcome === "skip") {
       ledger.transition(entry.id, "parked");
       log.append("ledger.transition", { fileId: p.fileId, from: "queued", to: "parked" });
     } else if (decision.outcome === "pr_for_human") {

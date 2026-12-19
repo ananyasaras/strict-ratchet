@@ -1,0 +1,321 @@
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import {
+  AgentWorkflowRunner,
+  createOmega,
+  defineWorkflow,
+  inputStep,
+  outputStep,
+  tool,
+  toolStep,
+  type AgentWorkflowCheckpoint,
+} from "@future-agi/omega-core";
+import { buildTask, writeTask, type TirionLauncher } from "../fixer.js";
+import type { Exec } from "../exec.js";
+import type { GhOps, RepoInfo } from "../gh.js";
+import type { GitOps } from "../git.js";
+import { analyzeStrict, type HarvestItem } from "../harvest/harvest.js";
+import type { Ledger } from "../ledger/ledger.js";
+import type { State } from "../ledger/states.js";
+import type { RunLog } from "../log/runLog.js";
+import { decideMerge } from "../merger.js";
+import type { RunRecorder } from "../omega/runRecorder.js";
+import type { SonarClient, SonarIssue } from "../sonar.js";
+import { snapshot, verify, type Snapshot, type VerifyResult } from "../verify.js";
+
+export type StopKind = "wait" | "retry" | "parked" | "human" | "merged";
+
+export interface Stop {
+  kind: StopKind;
+  reason: string;
+}
+
+export interface ItemCtx {
+  fileId: string;
+  repo: string;
+  file: string;
+  attempt: number;
+  branch: string;
+  worktree: string;
+  before?: Snapshot;
+  originalSource?: string;
+  costUsd: number;
+  waitUntil?: string;
+  sonarIssues?: SonarIssue[];
+  verify?: VerifyResult;
+  prNumber?: number;
+  prUrl?: string;
+  stop?: Stop;
+}
+
+export interface FlowDeps {
+  ledger: Ledger;
+  log: RunLog;
+  git: GitOps;
+  gh: GhOps;
+  sonar: SonarClient;
+  tirion: TirionLauncher;
+  exec: Exec;
+  recorder?: RunRecorder;
+  fork: RepoInfo;
+  /** Local clone of the fork; item worktrees hang off it. */
+  repoDir: string;
+  stateDir: string;
+  now?: () => Date;
+  sleep?: (ms: number) => Promise<void>;
+  gateTimeoutMs?: number;
+  pollMs?: number;
+  /** Seconds to wait for a reset when Tirion reports none. */
+  defaultWaitMs?: number;
+}
+
+export interface ItemOutcome {
+  state: State | undefined;
+  stop: Stop | undefined;
+  costUsd: number;
+  prUrl: string | undefined;
+  waitUntil: string | undefined;
+}
+
+const itemPath = (d: FlowDeps, id: string, ext: string) => join(d.stateDir, "items", `${id}.${ext}`);
+
+export function loadCtx(d: FlowDeps, item: HarvestItem): ItemCtx {
+  const p = itemPath(d, item.fileId, "json");
+  if (existsSync(p)) return JSON.parse(readFileSync(p, "utf8")) as ItemCtx;
+  return {
+    fileId: item.fileId,
+    repo: item.repo,
+    file: item.file,
+    attempt: 0,
+    branch: `ratchet/${item.fileId}`,
+    worktree: join(d.stateDir, "worktrees", item.fileId),
+    costUsd: 0,
+  };
+}
+
+function saveJson(path: string, value: unknown): void {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, JSON.stringify(value, null, 2));
+}
+
+export function detectCmds(worktree: string): { build: string[] | undefined; test: string[] | undefined } {
+  try {
+    const pkg = JSON.parse(readFileSync(join(worktree, "package.json"), "utf8")) as { scripts?: Record<string, string> };
+    return {
+      build: pkg.scripts?.["build"] ? ["npm", "run", "build"] : undefined,
+      test: pkg.scripts?.["test"] ? ["npm", "test"] : undefined,
+    };
+  } catch {
+    return { build: undefined, test: undefined };
+  }
+}
+
+/** Runs one item through prepare -> fix -> verify -> publish -> gate -> merge as an Omega checkpointed workflow. */
+export async function processItem(item: HarvestItem, d: FlowDeps): Promise<ItemOutcome> {
+  const now = d.now ?? (() => new Date());
+  const ctx = loadCtx(d, item);
+  const save = () => saveJson(itemPath(d, item.fileId, "json"), ctx);
+
+  if (ctx.waitUntil && now().getTime() < Date.parse(ctx.waitUntil)) {
+    return outcome(d, ctx, { kind: "wait", reason: `waiting for reset until ${ctx.waitUntil}` });
+  }
+  ctx.waitUntil = undefined;
+  ctx.stop = undefined;
+
+  for (;;) {
+    const runId = await d.recorder?.begin(ctx.fileId, ctx.attempt);
+    try {
+      await runWorkflow(item, ctx, d, save);
+      // A finished workflow (even one that stopped on purpose) is never resumed; only a thrown failure is.
+      rmSync(itemPath(d, ctx.fileId, "cp.json"), { force: true });
+    } catch (e) {
+      await d.recorder?.finish(runId ?? "", "failed", String(e));
+      d.log.append("flow.error", { fileId: ctx.fileId, error: String(e) });
+      throw e;
+    }
+    const stop = ctx.stop as Stop | undefined;
+    await d.recorder?.finish(runId ?? "", stop?.kind === "wait" ? "waiting" : "done", stop?.reason ?? "completed");
+    if (stop?.kind === "retry" && ctx.attempt === 0) {
+      ctx.attempt = 1;
+      ctx.stop = undefined;
+      rmSync(itemPath(d, ctx.fileId, "cp.json"), { force: true });
+      save();
+      continue;
+    }
+    break;
+  }
+  save();
+  return outcome(d, ctx, ctx.stop);
+}
+
+function outcome(d: FlowDeps, ctx: ItemCtx, stop: Stop | undefined): ItemOutcome {
+  const entry = d.ledger.list().find((l) => l.repo === ctx.repo && l.file === ctx.file);
+  return { state: entry?.state, stop, costUsd: ctx.costUsd, prUrl: ctx.prUrl, waitUntil: ctx.waitUntil };
+}
+
+async function runWorkflow(item: HarvestItem, ctx: ItemCtx, d: FlowDeps, save: () => void): Promise<void> {
+  const now = d.now ?? (() => new Date());
+  const sleep = d.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const base = d.fork.defaultBranch;
+  const baseRef = `origin/${base}`;
+
+  const entryOf = () => {
+    const e = d.ledger.list().find((l) => l.repo === ctx.repo && l.file === ctx.file);
+    if (!e) throw new Error(`No ledger entry for ${ctx.repo}/${ctx.file}`);
+    return e;
+  };
+  /** Commits the ledger transition (and logs it) before the caller performs its side effect. */
+  const move = (to: State) => {
+    const e = entryOf();
+    if (e.state === to) return;
+    d.ledger.transition(e.id, to);
+    d.log.append("ledger.transition", { fileId: ctx.fileId, from: e.state, to });
+  };
+  const halt = (kind: StopKind, reason: string, to: State) => {
+    move(to);
+    ctx.stop = { kind, reason };
+    d.log.append("item.stop", { fileId: ctx.fileId, kind, reason });
+    save();
+  };
+  const step = (name: string, run: () => Promise<void>) =>
+    tool({
+      name,
+      description: `Item step ${name}`,
+      inputSchema: { type: "object", additionalProperties: true },
+      execute: async () => {
+        if (!ctx.stop) {
+          d.log.append("step.start", { fileId: ctx.fileId, step: name, attempt: ctx.attempt });
+          await run();
+          save();
+        }
+        return { ok: true };
+      },
+    });
+
+  const prepare = step("prepare", async () => {
+    const e = entryOf();
+    if (e.state === "queued" || e.state === "waiting_for_reset") move("fixing");
+    await d.git.ensureWorktree(d.repoDir, ctx.worktree, ctx.branch, base);
+    if (!ctx.before) {
+      ctx.before = snapshot(ctx.worktree);
+      ctx.originalSource = await d.git.show(ctx.worktree, baseRef, ctx.file);
+    }
+  });
+
+  const fix = step("fix", async () => {
+    const diags = analyzeStrict(ctx.worktree).diags.filter((x) => x.file === ctx.file);
+    const taskPath = join(d.stateDir, "tasks", `${ctx.fileId}.${ctx.attempt}.md`);
+    writeTask(
+      taskPath,
+      buildTask({ file: ctx.file, diags, reproduceCommand: "npx tsc --noEmit --strict -p tsconfig.json", sonarIssues: ctx.sonarIssues }),
+    );
+    d.log.append("fixer.start", { fileId: ctx.fileId, attempt: ctx.attempt, errors: diags.length });
+    const r = await d.tirion.run(taskPath, ctx.worktree);
+    ctx.costUsd += r.costUsd ?? 0;
+    d.log.append("fixer.end", { fileId: ctx.fileId, status: r.status, costUsd: r.costUsd ?? null, detail: r.detail });
+    if (r.status === "usage_limit") {
+      const until = r.resetAt ?? new Date(now().getTime() + (d.defaultWaitMs ?? 5 * 3600_000)).toISOString();
+      ctx.waitUntil = until;
+      d.log.append("provider_wait", { fileId: ctx.fileId, resetAt: until, reported: r.resetAt !== undefined });
+      halt("wait", `usage limit; retry after ${until}`, "waiting_for_reset");
+    } else if (r.status === "failed") {
+      halt("parked", `fixer failed: ${r.detail}`, "parked");
+    }
+  });
+
+  const verifyStep = step("verify", async () => {
+    const cmds = detectCmds(ctx.worktree);
+    const v = await verify({
+      worktree: ctx.worktree,
+      file: ctx.file,
+      before: ctx.before as Snapshot,
+      originalSource: ctx.originalSource ?? "",
+      diff: await d.git.diff(ctx.worktree, baseRef),
+      changedFiles: await d.git.changedFiles(ctx.worktree, baseRef),
+      buildCmd: cmds.build,
+      testCmd: cmds.test,
+      exec: d.exec,
+    });
+    ctx.verify = v;
+    d.log.append("verify.result", { fileId: ctx.fileId, ok: v.ok, reasons: v.reasons, totalBefore: v.totalBefore, totalAfter: v.totalAfter });
+    if (!v.ok) halt("parked", `verify failed: ${v.reasons.join("; ")}`, "parked");
+    else move("patched");
+  });
+
+  const publish = step("publish", async () => {
+    const msg = `Strict: make ${ctx.file} strict-clean (type-only)`;
+    await d.git.commitFile(ctx.worktree, ctx.file, msg);
+    move("pushed");
+    const pushed = await d.git.push(ctx.worktree, ctx.branch);
+    d.log.append("git.push", { fileId: ctx.fileId, branch: ctx.branch, pushed });
+    move("pr_open");
+    const { pr, created } = await d.gh.ensurePr(
+      d.fork.nameWithOwner,
+      ctx.branch,
+      base,
+      msg,
+      `Automated strict-mode fix for \`${ctx.file}\`. Type-level edits only; emitted JS is unchanged.`,
+    );
+    ctx.prNumber = pr.number;
+    ctx.prUrl = pr.url;
+    d.log.append("pr.ready", { fileId: ctx.fileId, pr: pr.number, url: pr.url, created });
+    move("gate_pending");
+  });
+
+  const gate = step("gate", async () => {
+    const pr = ctx.prNumber as number;
+    const status = await d.sonar.waitForGate(pr, { timeoutMs: d.gateTimeoutMs ?? 900_000, intervalMs: d.pollMs ?? 20_000, sleep });
+    d.log.append("sonar.gate", { fileId: ctx.fileId, pr, status, attempt: ctx.attempt });
+    if (status === "ERROR") {
+      if (ctx.attempt === 0) {
+        ctx.sonarIssues = await d.sonar.newIssues(pr);
+        halt("retry", "gate failed; retrying once with new issues", "fixing");
+      } else {
+        halt("parked", "gate failed twice", "parked");
+      }
+      return;
+    }
+    if (status !== "OK") {
+      halt("human", `no gate verdict (${status})`, "pr_for_human");
+      return;
+    }
+    let ci = await d.gh.ciState(d.fork.nameWithOwner, pr);
+    for (let waited = 0; ci === "pending" && waited < (d.gateTimeoutMs ?? 900_000); waited += d.pollMs ?? 20_000) {
+      await sleep(d.pollMs ?? 20_000);
+      ci = await d.gh.ciState(d.fork.nameWithOwner, pr);
+    }
+    const v = ctx.verify as VerifyResult;
+    const decision = decideMerge({ gate: status, ci, emitIdentical: v.emitIdentical, onlyTargetFile: v.onlyTargetFile, risky: false });
+    d.log.append("merge.decision", { fileId: ctx.fileId, merge: decision.merge, reasons: decision.reasons });
+    if (!decision.merge) {
+      halt("human", decision.reasons.join("; "), "pr_for_human");
+      return;
+    }
+    move("merged");
+    const merged = await d.gh.merge(d.fork.nameWithOwner, pr);
+    d.log.append("pr.merged", { fileId: ctx.fileId, pr, merged });
+    ctx.stop = { kind: "merged", reason: "merged on green gate" };
+  });
+
+  const steps = [prepare, fix, verifyStep, publish, gate];
+  const wf = defineWorkflow({
+    name: `item-${ctx.fileId}`,
+    steps: [inputStep("in"), ...steps.map((t) => toolStep(t.name, t)), outputStep("out")],
+  });
+  const app = createOmega({ tools: steps });
+  const cpPath = itemPath(d, ctx.fileId, "cp.json");
+  const runner = new AgentWorkflowRunner({
+    runtime: app.runtime,
+    onCheckpoint: (cp) => saveJson(cpPath, cp),
+  });
+  const input = { input: { fileId: ctx.fileId, attempt: ctx.attempt } };
+  if (existsSync(cpPath)) {
+    const cp = JSON.parse(readFileSync(cpPath, "utf8")) as AgentWorkflowCheckpoint;
+    d.log.append("workflow.resume", { fileId: ctx.fileId, checkpoint: cp.id });
+    const out = await runner.resume(wf.workflow, input, { checkpoint: cp });
+    if (out.status === "failed") throw new Error(`workflow failed: ${JSON.stringify(out.output)}`);
+    return;
+  }
+  const out = await runner.run(wf.workflow, input);
+  if (out.status === "failed") throw new Error(`workflow failed: ${JSON.stringify(out.output)}`);
+}

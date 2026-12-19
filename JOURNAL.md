@@ -19,3 +19,12 @@ Differences found while checking the installed API against the docs and typings:
 - Unclear = more than 10 and at most 30 strict-only errors with no rule hit; those go to `qwen3:4b` via Ollama. Any Ollama failure answers "park", never "fix".
 - Added the ledger transition `queued -> pr_for_human` so risky items can end there directly.
 - `typescript` moved from devDependencies to dependencies (the harvester uses the compiler API at runtime).
+
+## M3: Omega workflow / run controller API notes
+
+1. `defineWorkflow` returns a wrapper `{ workflow, agents, tools }`, not an `AgentWorkflow`. `AgentWorkflowRunner.run/resume` take `wf.workflow`.
+2. Checkpoints have `phase` (not `status`). A failed tool step yields a `failed` checkpoint; `resume` re-runs only the failed node, completed nodes are skipped.
+3. Without a tool journal Omega warns `OMEGA_WORKFLOW_TOOL_JOURNAL_ABSENT`: tool steps re-run on resume. Our steps are idempotent (they check the world first) and we persist checkpoints through `onCheckpoint`.
+4. `DurableRunController` runs agents, not graphs. It keeps the lifecycle record per item run (submit, claim, complete, fail, pause); the graph runs under `AgentWorkflowRunner`.
+5. `FileDurableRunStore` encrypts with a key file under `$OMEGA_HOME` (default `~/.omega`); we point `OMEGA_HOME` into the gitignored state dir.
+6. Added ledger transition `gate_pending -> fixing` for the one gate-failure retry.

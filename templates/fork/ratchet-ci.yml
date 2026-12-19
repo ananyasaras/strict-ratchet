@@ -1,0 +1,33 @@
+name: ratchet-ci
+
+on:
+  push:
+    branches: [{{BASE_BRANCH}}]
+  pull_request:
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Build
+        run: {{BUILD_CMD}}
+      - name: Tests with coverage
+        run: {{TEST_CMD}}
+      - name: Ratchet check (strict-only errors must not rise)
+        run: node .github/ratchet-check.mjs
+      - name: SonarQube scan
+        uses: sonarsource/sonarqube-scan-action@v6
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}

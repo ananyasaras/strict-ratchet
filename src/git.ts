@@ -1,0 +1,93 @@
+import { existsSync, symlinkSync } from "node:fs";
+import { join } from "node:path";
+import type { Exec } from "./exec.js";
+
+const IDENTITY = ["-c", "user.name=strict-ratchet", "-c", "user.email=noreply@example.invalid"];
+
+/** Network git uses gh's credential helper: the token stays inside gh and is never printed or stored by us. */
+const NET = ["-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential"];
+
+export class GitError extends Error {}
+
+/** Deterministic git. Each mutating call checks the world first. Never force-pushes. */
+export class GitOps {
+  constructor(private readonly exec: Exec) {}
+
+  private async git(cwd: string, args: string[]): Promise<string> {
+    const r = await this.exec("git", args, { cwd });
+    if (r.code !== 0) throw new GitError(`git ${args[0] ?? ""} failed: ${r.stderr.trim()}`);
+    return r.stdout;
+  }
+
+  /** Clones the fork once; later calls fetch. */
+  async ensureClone(url: string, dir: string): Promise<void> {
+    if (existsSync(join(dir, ".git"))) {
+      await this.git(dir, [...NET, "fetch", "origin"]);
+      return;
+    }
+    const r = await this.exec("git", [...NET, "clone", url, dir]);
+    if (r.code !== 0) throw new GitError(`git clone failed: ${r.stderr.trim()}`);
+  }
+
+  async defaultBranchTip(dir: string, base: string): Promise<string> {
+    return (await this.git(dir, ["rev-parse", `origin/${base}`])).trim();
+  }
+
+  /** Creates the item worktree on a fresh branch, or reuses it when it already exists. */
+  async ensureWorktree(repoDir: string, wtDir: string, branch: string, base: string): Promise<void> {
+    if (!existsSync(join(wtDir, ".git"))) {
+      const exists = (await this.exec("git", ["rev-parse", "--verify", `refs/heads/${branch}`], { cwd: repoDir })).code === 0;
+      const args = exists
+        ? ["worktree", "add", wtDir, branch]
+        : ["worktree", "add", "-b", branch, wtDir, `origin/${base}`];
+      await this.git(repoDir, args);
+    }
+    const nm = join(wtDir, "node_modules");
+    if (!existsSync(nm) && existsSync(join(repoDir, "node_modules"))) symlinkSync(join(repoDir, "node_modules"), nm);
+  }
+
+  /** Paths with uncommitted changes, ignoring files git already ignores. */
+  async changedFiles(wt: string, since = "HEAD"): Promise<string[]> {
+    const status = await this.git(wt, ["status", "--porcelain", "--untracked-files=all"]);
+    const dirty = status
+      .split("\n")
+      .filter((l) => l.length > 3)
+      .map((l) => l.slice(3).trim());
+    const committed = (await this.git(wt, ["diff", "--name-only", since])).split("\n").filter((l) => l !== "");
+    return [...new Set([...dirty, ...committed])].filter((p) => p !== "node_modules");
+  }
+
+  async diff(wt: string, since = "HEAD"): Promise<string> {
+    return this.git(wt, ["diff", since]);
+  }
+
+  async show(wt: string, ref: string, file: string): Promise<string> {
+    return this.git(wt, ["show", `${ref}:${file}`]);
+  }
+
+  /** Commits only `files`. Returns false when there is nothing to commit. */
+  async commitFile(wt: string, files: string | string[], message: string): Promise<boolean> {
+    await this.git(wt, ["add", "--", ...(Array.isArray(files) ? files : [files])]);
+    const staged = await this.exec("git", ["diff", "--cached", "--quiet"], { cwd: wt });
+    if (staged.code === 0) return false;
+    await this.git(wt, [...IDENTITY, "commit", "-q", "-m", message]);
+    return true;
+  }
+
+  async headSha(wt: string): Promise<string> {
+    return (await this.git(wt, ["rev-parse", "HEAD"])).trim();
+  }
+
+  async remoteSha(wt: string, branch: string): Promise<string | undefined> {
+    const out = await this.git(wt, [...NET, "ls-remote", "--heads", "origin", branch]);
+    return out.split(/\s+/)[0] || undefined;
+  }
+
+  /** Pushes only when the remote branch differs. Returns whether it pushed. Never forces. */
+  async push(wt: string, branch: string): Promise<boolean> {
+    const [local, remote] = [await this.headSha(wt), await this.remoteSha(wt, branch)];
+    if (local === remote) return false;
+    await this.git(wt, [...NET, "push", "origin", `HEAD:refs/heads/${branch}`]);
+    return true;
+  }
+}

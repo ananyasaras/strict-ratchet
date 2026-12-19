@@ -67,7 +67,36 @@ export function strictOnlyDiagnostics(strict: ts.Diagnostic[], base: ts.Diagnost
   return only;
 }
 
-export function harvestRepo(repo: string, repoPath: string): HarvestResult {
+export interface StrictDiag {
+  file: string;
+  line: number;
+  code: number;
+  message: string;
+}
+
+export interface Analysis {
+  root: string;
+  options: ts.CompilerOptions;
+  diags: StrictDiag[];
+}
+
+/** Strict-only diagnostics with positions, relative to the repo root. */
+export function analyzeStrict(repoPath: string): Analysis {
+  const { root, parsed, only } = computeOnly(repoPath);
+  const diags = only.map((d) => {
+    const sf = d.file;
+    const line = sf && d.start !== undefined ? sf.getLineAndCharacterOfPosition(d.start).line + 1 : 0;
+    return {
+      file: relative(root, sf?.fileName ?? "").split("\\").join("/"),
+      line,
+      code: d.code,
+      message: ts.flattenDiagnosticMessageText(d.messageText, " "),
+    };
+  });
+  return { root, options: parsed.options, diags };
+}
+
+function computeOnly(repoPath: string): { root: string; parsed: ts.ParsedCommandLine; only: ts.Diagnostic[] } {
   const root = resolve(repoPath);
   const cfgPath = ts.findConfigFile(root, ts.sys.fileExists, "tsconfig.json");
   if (!cfgPath) throw new Error(`No tsconfig.json under ${root}`);
@@ -77,7 +106,11 @@ export function harvestRepo(repo: string, repoPath: string): HarvestResult {
 
   const base = diagnose(parsed.fileNames, parsed.options);
   const strict = diagnose(parsed.fileNames, { ...parsed.options, ...STRICT_FLAGS });
-  const only = strictOnlyDiagnostics(strict, base);
+  return { root, parsed, only: strictOnlyDiagnostics(strict, base) };
+}
+
+export function harvestRepo(repo: string, repoPath: string): HarvestResult {
+  const { root, parsed, only } = computeOnly(repoPath);
 
   const counts = new Map<string, number>();
   for (const d of only) {
