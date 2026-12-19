@@ -95,6 +95,9 @@ export interface VerifyInput {
   changedFiles: string[];
   buildCmd: string[] | undefined;
   testCmd: string[] | undefined;
+  /** The repo's own lint and typecheck, as its upstream CI runs them. */
+  lintCmd?: string[] | undefined;
+  typecheckCmd?: string[] | undefined;
   exec: Exec;
 }
 
@@ -107,6 +110,11 @@ export interface VerifyResult {
   buildOk: boolean;
   testsOk: boolean;
   bannedHits: BannedHit[];
+  lintOk: boolean;
+  /** Output of the failing lint or typecheck, tail only; empty when both pass. */
+  lintOutput: string;
+  /** Added `as <T>` assertions (discouraged). */
+  assertions: number;
   emitIdentical: boolean;
   /** Unified diff of the emitted JS (before vs after) when it differs after normalisation; else empty. */
   emitDiff: string;
@@ -118,6 +126,28 @@ async function runCmd(exec: Exec, cmd: string[] | undefined, cwd: string): Promi
   if (!cmd || cmd.length === 0) return true;
   const [bin, ...args] = cmd;
   return (await exec(bin ?? "", args, { cwd, timeoutMs: 900_000 })).code === 0;
+}
+
+/** Runs a check and returns the end of its output when it fails. */
+async function runCapture(exec: Exec, cmd: string[] | undefined, cwd: string): Promise<{ ok: boolean; out: string }> {
+  if (!cmd || cmd.length === 0) return { ok: true, out: "" };
+  const [bin, ...args] = cmd;
+  const r = await exec(bin ?? "", args, { cwd, timeoutMs: 900_000 });
+  if (r.code === 0) return { ok: true, out: "" };
+  const lines = `${r.stdout}\n${r.stderr}`.split("\n").filter((l) => l.trim() !== "");
+  return { ok: false, out: `$ ${cmd.join(" ")}\n${lines.slice(-40).join("\n").slice(-4000)}` };
+}
+
+/** Counts added `as <T>` type assertions (not `as const`, not import/export aliases). */
+export function countAssertions(diff: string): number {
+  let n = 0;
+  for (const raw of diff.split("\n")) {
+    if (!raw.startsWith("+") || raw.startsWith("+++")) continue;
+    const line = raw.slice(1);
+    if (/^\s*(import|export)\b.*\bas\s+\w+/.test(line) && !/=/.test(line)) continue;
+    n += (line.match(/\bas\s+(?!const\b)[A-Za-z_{(<[]/g) ?? []).length;
+  }
+  return n;
 }
 
 /** No model involved: every field is measured. */
@@ -135,12 +165,17 @@ export async function verify(v: VerifyInput): Promise<VerifyResult> {
   const onlyTargetFile = v.changedFiles.every((f) => f === v.file);
   const buildOk = await runCmd(v.exec, v.buildCmd, v.worktree);
   const testsOk = buildOk && (await runCmd(v.exec, v.testCmd, v.worktree));
+  const typecheck = buildOk ? await runCapture(v.exec, v.typecheckCmd, v.worktree) : { ok: true, out: "" };
+  const lint = buildOk ? await runCapture(v.exec, v.lintCmd, v.worktree) : { ok: true, out: "" };
+  const lintOk = typecheck.ok && lint.ok;
+  const lintOutput = [typecheck.out, lint.out].filter((x) => x !== "").join("\n\n");
   const reasons: string[] = [];
   if (!fileClean) reasons.push("file still has strict errors");
   if (!elsewhereNotUp) reasons.push("strict errors rose elsewhere");
   if (!buildOk) reasons.push("build failed");
   else if (!testsOk) reasons.push("tests failed");
   if (bannedHits.length > 0) reasons.push(`banned pattern: ${bannedHits.map((h) => h.pattern).join(", ")}`);
+  if (!lintOk) reasons.push("lint failed");
   if (!emitIdentical) reasons.push("transpiled JS differs");
   return {
     ok: reasons.length === 0,
@@ -151,6 +186,9 @@ export async function verify(v: VerifyInput): Promise<VerifyResult> {
     buildOk,
     testsOk,
     bannedHits,
+    lintOk,
+    lintOutput,
+    assertions: countAssertions(v.diff),
     emitIdentical,
     emitDiff,
     onlyTargetFile,

@@ -5,11 +5,12 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { realExec, type Exec } from "../src/exec.js";
 import { BANNED, buildTask, parseCost, CHECK_CMD, CHECK_SCRIPT, installCheck, parseTirionResult, tirionArgs, TirionLauncher, writeTask } from "../src/fixer.js";
+import { detectLint } from "../src/item/flow.js";
 import { GhError, GhOps } from "../src/gh.js";
 import { GitError, GitOps } from "../src/git.js";
 import { decideMerge } from "../src/merger.js";
 import { SonarClient, type FetchJson } from "../src/sonar.js";
-import { emit, normalizeJs, sameEmit, scanBanned, snapshot, unifiedDiff, verify } from "../src/verify.js";
+import { countAssertions, emit, normalizeJs, sameEmit, scanBanned, snapshot, unifiedDiff, verify } from "../src/verify.js";
 import { FIXED, git, makeOrigin, ok, SRC } from "./env.js";
 
 const tmp = () => mkdtempSync(join(tmpdir(), "u-"));
@@ -90,12 +91,14 @@ describe("gh", () => {
     await expect(new GhOps(canned({ code: 0, stdout: "[]" })).ensurePr("a/b", "br", "main", "t", "b")).rejects.toThrow(/not found/);
   });
   const rollup = (checks: unknown[]) => new GhOps(canned({ code: 0, stdout: JSON.stringify({ statusCheckRollup: checks }) }));
-  it("summarises CI from the ratchet-ci check only", async () => {
+  it("summarises CI over all checks: upstream, ratchet-ci and SonarQube", async () => {
     const r = "ratchet-ci";
     expect(await rollup([]).ciState("a/b", 1)).toBe("pending");
-    expect(await rollup([{ name: "Build", status: "COMPLETED", conclusion: "SUCCESS" }]).ciState("a/b", 1)).toBe("pending");
+    expect(await rollup([{ name: "Build", status: "COMPLETED", conclusion: "SUCCESS" }]).ciState("a/b", 1)).toBe("green");
     expect(await rollup([{ name: r, status: "COMPLETED", conclusion: "SUCCESS" }, { name: r, status: "COMPLETED", conclusion: "SKIPPED" }]).ciState("a/b", 1)).toBe("green");
-    expect(await rollup([{ name: r, status: "COMPLETED", conclusion: "SUCCESS" }, { name: "Build", status: "COMPLETED", conclusion: "FAILURE" }, { name: "CI/validate", status: "IN_PROGRESS" }, { name: "SonarQube", state: "FAILURE" }]).ciState("a/b", 1)).toBe("green");
+    expect(await rollup([{ name: r, status: "COMPLETED", conclusion: "SUCCESS" }, { name: "Build", status: "COMPLETED", conclusion: "FAILURE" }]).ciState("a/b", 1)).toBe("red");
+    expect(await rollup([{ name: r, status: "COMPLETED", conclusion: "SUCCESS" }, { name: "CI/validate", status: "IN_PROGRESS" }]).ciState("a/b", 1)).toBe("pending");
+    expect(await rollup([{ name: r, status: "COMPLETED", conclusion: "SUCCESS" }, { name: "SonarQube", state: "FAILURE" }]).ciState("a/b", 1)).toBe("red");
     expect(await rollup([{ workflowName: r, status: "COMPLETED", conclusion: "SUCCESS" }]).ciState("a/b", 1)).toBe("green");
     expect(await rollup([{ name: r, status: "IN_PROGRESS" }]).ciState("a/b", 1)).toBe("pending");
     expect(await rollup([{ name: r, status: "COMPLETED", conclusion: "FAILURE" }]).ciState("a/b", 1)).toBe("red");
@@ -230,6 +233,22 @@ describe("fixer task and retry", () => {
     expect((await new TirionLauncher(exec, "tirion").run("/t", "/w")).status).toBe("ok");
     expect(n).toBe(3);
     expect((await new TirionLauncher(async () => ({ code: 75, stdout: "", stderr: "" }), "tirion").run("/t", "/w")).status).toBe("connection_lost");
+  });
+});
+
+describe("repo lint and assertions", () => {
+  it("counts added as-assertions only", () => {
+    const d = ["+++ b/x.ts", "+const a = b as string;", "+const c = d as const;", "+import { x as y } from 'z';", "+const e = (f as Foo) as Bar;", "-const g = h as Q;"].join("\n");
+    expect(countAssertions(d)).toBe(3);
+  });
+  it("detects upstream's eslint without --fix, else the lint script", () => {
+    const w = tmp();
+    mkdirSync(join(w, ".github", "workflows"), { recursive: true });
+    writeFileSync(join(w, ".github", "workflows", "main.yml"), "steps:\n  - name: Lint\n    run: npx eslint --fix src\n");
+    expect(detectLint(w, { lint: "eslint ." })).toEqual(["npx", "eslint", "src"]);
+    const x = tmp();
+    expect(detectLint(x, { lint: "eslint --fix ." })).toEqual(["npx", "eslint", "."]);
+    expect(detectLint(x, { lint: "echo hi" })).toBeUndefined();
   });
 });
 

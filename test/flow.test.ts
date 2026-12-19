@@ -20,8 +20,8 @@ import { fakeExec, fixAndReport, FIXED, forkInfo, makeOrigin, ok, SRC, type Fake
 const gateFetch = (status: string) => async () => ({ ok: true, status: 200, json: async () => ({ projectStatus: { status } }) });
 const item = { fileId: fileId("me/fork", "a.ts"), repo: "me/fork", file: "a.ts", strictErrors: 1 };
 
-async function setup(o: FakeOpts, gate: string, clock = { now: new Date("2026-12-19T12:00:00Z") }) {
-  const origin = makeOrigin();
+async function setup(o: FakeOpts, gate: string, clock = { now: new Date("2026-12-19T12:00:00Z") }, pkg?: Record<string, unknown>) {
+  const origin = makeOrigin(pkg);
   const fake = fakeExec(origin.url, o);
   const stateDir = mkdtempSync(join(tmpdir(), "flow-"));
   const git = new GitOps(fake.exec);
@@ -89,6 +89,51 @@ describe("per-item workflow", () => {
     const task = readFileSync(join(s.stateDir, "tasks", `${item.fileId}.1.md`), "utf8");
     expect(task).toContain("byte-identical");
     expect(task).toContain("+function f(a) { return a + 1; }");
+  });
+
+  const lintExec = (failCalls: number, seen: string[]) => (base: ReturnType<typeof fakeExec>["exec"]): ReturnType<typeof fakeExec>["exec"] => {
+    let n = 0;
+    return async (cmd, args, o) => {
+      if (cmd === "npx" && args.includes("eslint")) {
+        n += 1;
+        seen.push(args.join(" "));
+        return n <= failCalls ? { code: 1, stdout: "src/a.ts 7:18  error  @typescript-eslint/no-unnecessary-type-assertion", stderr: "" } : ok();
+      }
+      return base(cmd, args, o);
+    };
+  };
+  const withLint = async (failCalls: number) => {
+    const s = await setup({}, "OK", undefined, { name: "x", scripts: { lint: "eslint --fix ." } });
+    const seen: string[] = [];
+    s.deps.exec = lintExec(failCalls, seen)(s.deps.exec);
+    return { s, seen };
+  };
+
+  it("sends a repo lint failure back once with the output, then merges", async () => {
+    const { s, seen } = await withLint(1);
+    const out = await processItem(item, s.deps);
+    expect(out.stop?.kind).toBe("merged");
+    expect(s.fake.state.tirionCalls).toBe(2);
+    expect(seen[0]).toBe("eslint .");
+    const task = readFileSync(join(s.stateDir, "tasks", `${item.fileId}.1.md`), "utf8");
+    expect(task).toContain("no-unnecessary-type-assertion");
+    expect(task).toContain("instead of `as`");
+  });
+
+  it("parks when the repo lint fails on the retry too", async () => {
+    const { s } = await withLint(9);
+    const out = await processItem(item, s.deps);
+    expect(out.stop?.kind).toBe("parked");
+    expect(out.stop?.reason).toContain("lint failed");
+    expect(out.stop?.reason).toContain("no-unnecessary-type-assertion");
+    expect(s.fake.state.created).toBe(false);
+  });
+
+  it("hands a red upstream check to a human instead of merging", async () => {
+    const s = await setup({ upstream: "FAILURE" }, "OK");
+    const out = await processItem(item, s.deps);
+    expect(out.stop).toMatchObject({ kind: "human", reason: expect.stringContaining("CI red") });
+    expect(s.fake.state.merged).toBe(false);
   });
 
   it("parks when the emit differs on the retry too", async () => {

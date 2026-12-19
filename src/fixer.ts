@@ -49,6 +49,8 @@ export interface TaskInput {
   sonarIssues?: SonarIssue[];
   /** Unified diff of the emitted JS when the previous attempt changed it. */
   emitDiff?: string;
+  /** Output of the repo's own lint/typecheck when the previous attempt failed it. */
+  lintOutput?: string;
 }
 
 export function buildTask(t: TaskInput): string {
@@ -69,6 +71,8 @@ export function buildTask(t: TaskInput): string {
     "## Constraints",
     `- Banned: ${BANNED.map((b) => `\`${b}\``).join(", ")}.`,
     "- No runtime change: the transpiled JavaScript must stay identical. Use only type-level edits.",
+    "- Prefer annotations, narrowing checks and default values over `as <T>` assertions.",
+    "- Discouraged: `as <T>` assertions. They are counted in the report, and one that is unnecessary without `strict` fails the repo's own lint (`@typescript-eslint/no-unnecessary-type-assertion`). Use a proper annotation, a default value or a narrowing check instead.",
     `- Edit only \`${t.file}\`, unless a type must move.`,
     "- Do not run git commit, git push or any network command.",
     `- Run the check exactly as written: no pipes, no \`grep\`, no \`2>&1\`, no \`;\`/\`&&\` (piped or chained shell commands are refused in this headless run). If the check command itself is refused, run \`npx tsc --noEmit --strict -p tsconfig.json > ${TSC_OUT}\` and read ${TSC_OUT}, looking only at \`${t.file}\`.`,
@@ -77,6 +81,16 @@ export function buildTask(t: TaskInput): string {
   if (t.sonarIssues && t.sonarIssues.length > 0) {
     lines.push("", "## SonarQube found these new issues on the previous attempt. Fix them too.");
     for (const i of t.sonarIssues) lines.push(`- ${i.file}:${i.line ?? "?"} [${i.rule}] ${i.message}`);
+  }
+  if (t.lintOutput) {
+    lines.push(
+      "",
+      "## The repository's own lint/typecheck failed on your previous change",
+      "The repo lints with `strict` OFF, so avoid assertions that are unnecessary without strict: use a proper annotation, a default value or a narrowing check instead of `as`. Fix these and keep the file strict-clean:",
+      "```",
+      t.lintOutput.trimEnd(),
+      "```",
+    );
   }
   if (t.emitDiff) {
     lines.push(

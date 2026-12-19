@@ -12,12 +12,12 @@ export const SRC = "export function f(a) { return a; }\n";
 export const FIXED = "export function f(a: number) { return a; }\n";
 
 /** A local bare repo standing in for the fork. `url + ".git"` is the bare directory. */
-export function makeOrigin(): { root: string; bare: string; url: string } {
+export function makeOrigin(pkg: Record<string, unknown> = { name: "x" }): { root: string; bare: string; url: string } {
   const root = mkdtempSync(join(tmpdir(), "env-"));
   const work = join(root, "work");
   mkdirSync(work);
   git(work, "init", "-q", "-b", "main");
-  writeFileSync(join(work, "package.json"), JSON.stringify({ name: "x" }));
+  writeFileSync(join(work, "package.json"), JSON.stringify(pkg));
   writeFileSync(join(work, "tsconfig.json"), JSON.stringify({ compilerOptions: { target: "es2020", module: "commonjs", lib: ["es2020"], noEmit: true }, include: ["*.ts"] }));
   writeFileSync(join(work, "a.ts"), SRC);
   git(work, "add", "-A");
@@ -38,6 +38,8 @@ export const fixAndReport = (cwd: string): ExecResult => {
 export interface FakeOpts {
   tirion?: (cwd: string, call: number) => ExecResult;
   ci?: string;
+  /** Conclusion of an extra upstream check ("Build"). */
+  upstream?: string;
   workflowPresent?: boolean;
 }
 
@@ -70,7 +72,7 @@ export function fakeExec(url: string, o: FakeOpts = {}) {
       if (a === "pr" && b === "view") {
         return ok(
           args.includes("statusCheckRollup")
-            ? JSON.stringify({ statusCheckRollup: [{ name: "ratchet-ci", status: "COMPLETED", conclusion: o.ci ?? "SUCCESS" }, { name: "Build", status: "COMPLETED", conclusion: "FAILURE" }] })
+            ? JSON.stringify({ statusCheckRollup: [{ name: "ratchet-ci", status: "COMPLETED", conclusion: o.ci ?? "SUCCESS" }, ...(o.upstream ? [{ name: "Build", status: "COMPLETED", conclusion: o.upstream }] : [])] })
             : JSON.stringify({ state: state.merged ? "MERGED" : "OPEN" }),
         );
       }

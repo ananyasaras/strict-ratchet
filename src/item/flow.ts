@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
   AgentWorkflowRunner,
@@ -46,6 +46,8 @@ export interface ItemCtx {
   coveredMicros?: number;
   /** Emitted-JS diff from a failed verify; sent to the single retry. */
   emitDiff?: string;
+  /** Lint/typecheck output from a failed verify; sent to the single retry. */
+  lintOutput?: string;
   /** Tirion session ids of every fixer run, for tracing a parked item. */
   sessions?: string[];
   waitUntil?: string;
@@ -106,12 +108,34 @@ function saveJson(path: string, value: unknown): void {
   writeFileSync(path, JSON.stringify(value, null, 2));
 }
 
-export function detectCmds(worktree: string): { build: string[] | undefined; test: string[] | undefined } {
+/** The repo's own lint command as its upstream workflows run it (never ours, never with --fix). */
+export function detectLint(worktree: string, scripts: Record<string, string> | undefined): string[] | undefined {
+  const dir = join(worktree, ".github", "workflows");
+  const files = existsSync(dir) ? readdirSync(dir).filter((f) => /\.ya?ml$/.test(f) && f !== "ratchet-ci.yml").sort() : [];
+  for (const f of files) {
+    for (const line of readFileSync(join(dir, f), "utf8").split("\n")) {
+      const m = /^\s*(?:-\s*)?run:\s*(npx eslint\b.*|npm run lint\b.*)$/.exec(line);
+      if (m?.[1]) return withoutFix(m[1].split(/\s+/));
+    }
+  }
+  const lint = scripts?.["lint"];
+  if (lint && /\beslint\b/.test(lint)) {
+    const words = withoutFix(lint.split(/\s+/));
+    return words[0] === "eslint" ? ["npx", ...words] : words;
+  }
+  return undefined;
+}
+
+const withoutFix = (cmd: string[]): string[] => cmd.filter((w) => w !== "--fix");
+
+export function detectCmds(worktree: string): { build: string[] | undefined; test: string[] | undefined; lint?: string[] | undefined; typecheck?: string[] | undefined } {
   try {
     const pkg = JSON.parse(readFileSync(join(worktree, "package.json"), "utf8")) as { scripts?: Record<string, string> };
     return {
       build: pkg.scripts?.["build"] ? ["npm", "run", "build"] : undefined,
       test: pkg.scripts?.["test"] ? ["npm", "test"] : undefined,
+      lint: detectLint(worktree, pkg.scripts),
+      typecheck: pkg.scripts?.["typecheck"] ? ["npm", "run", "typecheck"] : undefined,
     };
   } catch {
     return { build: undefined, test: undefined };
@@ -216,7 +240,7 @@ async function runWorkflow(item: HarvestItem, ctx: ItemCtx, d: FlowDeps, save: (
     const taskPath = join(d.stateDir, "tasks", `${ctx.fileId}.${ctx.attempt}.md`);
     writeTask(
       taskPath,
-      buildTask({ file: ctx.file, diags, reproduceCommand: CHECK_CMD, sonarIssues: ctx.sonarIssues, emitDiff: ctx.emitDiff }),
+      buildTask({ file: ctx.file, diags, reproduceCommand: CHECK_CMD, sonarIssues: ctx.sonarIssues, emitDiff: ctx.emitDiff, lintOutput: ctx.lintOutput }),
     );
     d.log.append("fixer.start", { fileId: ctx.fileId, attempt: ctx.attempt, errors: diags.length });
     const r = await d.tirion.run(taskPath, ctx.worktree);
@@ -252,16 +276,19 @@ async function runWorkflow(item: HarvestItem, ctx: ItemCtx, d: FlowDeps, save: (
       changedFiles: await d.git.changedFiles(ctx.worktree, baseRef),
       buildCmd: cmds.build,
       testCmd: cmds.test,
+      lintCmd: cmds.lint,
+      typecheckCmd: cmds.typecheck,
       exec: d.exec,
     });
     ctx.verify = v;
-    d.log.append("verify.result", { fileId: ctx.fileId, ok: v.ok, reasons: v.reasons, totalBefore: v.totalBefore, totalAfter: v.totalAfter });
-    // Only the emit diff is a fixable verdict, and only once: the retry shows Tirion the diff.
-    const emitOnly = !v.emitIdentical && v.reasons.length === 1;
-    if (!v.ok && emitOnly && ctx.attempt === 0) {
-      ctx.emitDiff = v.emitDiff;
-      halt("retry", "emitted JS differs; retrying once with the diff", "fixing");
-    } else if (!v.ok) halt("parked", `verify failed: ${v.reasons.join("; ")}${v.emitDiff ? `\n${v.emitDiff}` : ""}`, "parked");
+    d.log.append("verify.result", { fileId: ctx.fileId, ok: v.ok, reasons: v.reasons, totalBefore: v.totalBefore, totalAfter: v.totalAfter, lintOk: v.lintOk, assertions: v.assertions });
+    // Emit changes and the repo's own lint are fixable verdicts, once: the retry shows Tirion the evidence.
+    const fixable = v.reasons.length > 0 && v.reasons.every((r) => r === "transpiled JS differs" || r === "lint failed");
+    if (!v.ok && fixable && ctx.attempt === 0) {
+      ctx.emitDiff = v.emitDiff || undefined;
+      ctx.lintOutput = v.lintOutput || undefined;
+      halt("retry", `${v.reasons.join("; ")}; retrying once with the evidence`, "fixing");
+    } else if (!v.ok) halt("parked", `verify failed: ${v.reasons.join("; ")}${v.lintOutput ? `\n${v.lintOutput}` : ""}${v.emitDiff ? `\n${v.emitDiff}` : ""}`, "parked");
     else move("patched");
   });
 
