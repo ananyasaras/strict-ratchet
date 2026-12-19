@@ -47,6 +47,8 @@ export interface TaskInput {
   diags: StrictDiag[];
   reproduceCommand: string;
   sonarIssues?: SonarIssue[];
+  /** Unified diff of the emitted JS when the previous attempt changed it. */
+  emitDiff?: string;
 }
 
 export function buildTask(t: TaskInput): string {
@@ -76,6 +78,17 @@ export function buildTask(t: TaskInput): string {
     lines.push("", "## SonarQube found these new issues on the previous attempt. Fix them too.");
     for (const i of t.sonarIssues) lines.push(`- ${i.file}:${i.line ?? "?"} [${i.rule}] ${i.message}`);
   }
+  if (t.emitDiff) {
+    lines.push(
+      "",
+      "## Your previous change altered the emitted JavaScript",
+      "The emitted JS must be byte-identical to the original. Your change altered it (diff of the transpiled output, original first):",
+      "```diff",
+      t.emitDiff.trimEnd(),
+      "```",
+      "Fix types only: no change that alters the emitted code.",
+    );
+  }
   return lines.join("\n") + "\n";
 }
 
@@ -103,19 +116,80 @@ export interface FixerResult {
   /** Tirion session id (sess_...), when the output names one. */
   sessionId?: string | undefined;
   costUsd: number | undefined;
+  costMicros?: number | undefined;
+  coveredUsd?: number | undefined;
+  coveredMicros?: number | undefined;
   /** ISO time the usage limit resets, when Tirion reported one. */
   resetAt: string | undefined;
   detail: string;
 }
 
-function findCost(v: unknown): number | undefined {
+export interface Cost {
+  /** Dollars billed or estimated for the run (micros / 1e6). */
+  costUsd: number | undefined;
+  costMicros: number | undefined;
+  /** Dollars covered by the subscription (micros / 1e6). */
+  coveredUsd: number | undefined;
+  coveredMicros: number | undefined;
+}
+
+const MICROS = /usd_micros$/;
+/** Price-list entries, not what the run cost. */
+const PRICE = /per_mtok|reference|price|pricing/;
+
+/**
+ * Sums `*_usd_micros` fields of the run's own usage. Never reads the reference price list (`*_per_mtok`).
+ * An object that has such fields is taken as it is (its parent's total), so nothing is counted twice.
+ * Fields naming the subscription or "covered" go to the covered bucket, the rest to the cost bucket.
+ */
+function sumMicros(v: unknown, acc: { cost?: number; covered?: number }): void {
+  if (v === null || typeof v !== "object") return;
+  if (Array.isArray(v)) {
+    for (const x of v) sumMicros(x, acc);
+    return;
+  }
+  const own = Object.entries(v).filter(([k, x]) => typeof x === "number" && MICROS.test(k) && !PRICE.test(k));
+  if (own.length > 0) {
+    const covered = own.filter(([k]) => /subscription|covered/i.test(k));
+    const rest = own.filter(([k]) => !/subscription|covered/i.test(k));
+    // Prefer the explicit total over its parts, and the provider's number over a local estimate.
+    const pick = (es: [string, unknown][]): number | undefined => {
+      if (es.length === 0) return undefined;
+      const best = es.find(([k]) => /^(total|actual|billed|cost)/.test(k)) ?? es.find(([k]) => !/estimate/.test(k)) ?? es[0];
+      return best?.[1] as number;
+    };
+    const c = pick(covered);
+    const r = pick(rest);
+    if (c !== undefined) acc.covered = (acc.covered ?? 0) + c;
+    if (r !== undefined) acc.cost = (acc.cost ?? 0) + r;
+    return;
+  }
+  for (const [k, x] of Object.entries(v)) if (!PRICE.test(k)) sumMicros(x, acc);
+}
+
+/** Legacy dollar-valued fields (`cost_usd`, `total_cost`). */
+function findDollars(v: unknown): number | undefined {
   if (v === null || typeof v !== "object") return undefined;
   for (const [k, val] of Object.entries(v)) {
+    if (PRICE.test(k) || MICROS.test(k)) continue;
     if (typeof val === "number" && /cost|usd/i.test(k)) return val;
-    const nested = findCost(val);
+    const nested = findDollars(val);
     if (nested !== undefined) return nested;
   }
   return undefined;
+}
+
+export function parseCost(usage: unknown): Cost {
+  const acc: { cost?: number; covered?: number } = {};
+  sumMicros(usage, acc);
+  const dollars = findDollars(usage);
+  const costUsd = acc.cost !== undefined ? acc.cost / 1_000_000 : dollars;
+  return {
+    costUsd,
+    costMicros: acc.cost !== undefined ? acc.cost : dollars !== undefined ? Math.round(dollars * 1_000_000) : undefined,
+    coveredUsd: acc.covered !== undefined ? acc.covered / 1_000_000 : undefined,
+    coveredMicros: acc.covered,
+  };
 }
 
 const LIMIT = /usage limit|limit reached|rate.?limit|quota|resets? (at|in)/i;
@@ -133,16 +207,24 @@ export function failureDetail(code: number, body: Record<string, unknown>, stdou
   const parts = [`exit ${code}`];
   if (outcome) parts.push(`outcome: ${outcome}`);
   if (typeof body["error"] === "string" && body["error"]) parts.push(`error: ${tail(body["error"], 6, 600)}`);
-  if (body["usage"] !== undefined) parts.push(`usage: ${JSON.stringify(body["usage"]).slice(0, 300)}`);
+  if (body["usage"] !== undefined) parts.push(`usage: ${JSON.stringify(body["usage"]).slice(0, 1500)}`);
   if (stderr.trim()) parts.push(`stderr tail:\n${tail(stderr)}`);
   if (stdout.trim()) parts.push(`stdout tail:\n${tail(stdout)}`);
   return parts.join("\n");
 }
 
 export function parseTirionResult(code: number, stdout: string, stderr: string): FixerResult {
-  const r = parseCore(code, stdout, stderr);
+  const r = { ...parseCore(code, stdout, stderr), ...parseCost(parseBody(stdout)["usage"]) };
   const sessionId = /sess_[0-9a-f]+/.exec(`${stdout}\n${stderr}`)?.[0];
   return sessionId ? { ...r, sessionId } : r;
+}
+
+function parseBody(stdout: string): Record<string, unknown> {
+  try {
+    return JSON.parse(stdout) as Record<string, unknown>;
+  } catch {
+    return {};
+  }
 }
 
 function parseCore(code: number, stdout: string, stderr: string): FixerResult {
@@ -154,7 +236,8 @@ function parseCore(code: number, stdout: string, stderr: string): FixerResult {
   }
   const error = typeof body["error"] === "string" ? body["error"] : "";
   const text = `${error}\n${stderr}`;
-  const costUsd = findCost(body["usage"]);
+  const cost = parseCost(body["usage"]);
+  const { costUsd } = cost;
   const status = (body["outcome"] as { status?: string } | undefined)?.status;
   if (code === 75) return { status: "connection_lost", costUsd, resetAt: undefined, detail: failureDetail(code, body, stdout, stderr) };
   if (LIMIT.test(text)) {

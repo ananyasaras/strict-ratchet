@@ -1,4 +1,5 @@
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import ts from "typescript";
 import type { Exec } from "./exec.js";
@@ -36,6 +37,42 @@ export function emit(source: string, fileName: string, options: ts.CompilerOptio
   return ts.transpileModule(source, { compilerOptions: o, fileName }).outputText;
 }
 
+/**
+ * Strips redundant parentheses from emitted JS. `(expr) as T` and `<T>(expr)` keep their parentheses in the
+ * emit, so a type-only edit that wraps an expression changes the bytes but not the program. Parentheses that
+ * the grammar needs are put back by the compiler's own parenthesizer when the tree is printed.
+ */
+export function normalizeJs(js: string): string {
+  const sf = ts.createSourceFile("emit.js", js, ts.ScriptTarget.ESNext, true, ts.ScriptKind.JS);
+  const result = ts.transform(sf, [
+    (ctx) => {
+      const visit = (n: ts.Node): ts.Node => (ts.isParenthesizedExpression(n) ? visit(n.expression) : ts.visitEachChild(n, visit, ctx));
+      return (root) => ts.visitNode(root, visit) as ts.SourceFile;
+    },
+  ]);
+  const out = ts.createPrinter({ newLine: ts.NewLineKind.LineFeed }).printFile(result.transformed[0] as ts.SourceFile);
+  result.dispose();
+  return out;
+}
+
+/** True when two sources emit the same program (byte-identical, or identical once redundant parentheses go). */
+export function sameEmit(a: string, b: string): boolean {
+  return a === b || normalizeJs(a) === normalizeJs(b);
+}
+
+/** Unified diff of two texts, via `git diff --no-index`. Empty when equal. */
+export async function unifiedDiff(exec: Exec, a: string, b: string, label: string): Promise<string> {
+  const dir = mkdtempSync(join(tmpdir(), "emit-"));
+  try {
+    writeFileSync(join(dir, "before.js"), a);
+    writeFileSync(join(dir, "after.js"), b);
+    const r = await exec("git", ["diff", "--no-index", "--no-color", "--", "before.js", "after.js"], { cwd: dir });
+    return r.stdout.replace(/^diff --git .*\n(index .*\n)?/, "").replaceAll("a/before.js", `a/${label}`).replaceAll("b/after.js", `b/${label}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 export interface Snapshot {
   total: number;
   perFile: Record<string, number>;
@@ -71,6 +108,8 @@ export interface VerifyResult {
   testsOk: boolean;
   bannedHits: BannedHit[];
   emitIdentical: boolean;
+  /** Unified diff of the emitted JS (before vs after) when it differs after normalisation; else empty. */
+  emitDiff: string;
   onlyTargetFile: boolean;
   reasons: string[];
 }
@@ -89,7 +128,10 @@ export async function verify(v: VerifyInput): Promise<VerifyResult> {
   const elsewhereNotUp = elsewhere(after) <= elsewhere(v.before);
   const bannedHits = scanBanned(v.diff);
   const now = readFileSync(join(v.worktree, v.file), "utf8");
-  const emitIdentical = emit(v.originalSource, v.file, after.options) === emit(now, v.file, after.options);
+  const emitBefore = emit(v.originalSource, v.file, after.options);
+  const emitAfter = emit(now, v.file, after.options);
+  const emitIdentical = sameEmit(emitBefore, emitAfter);
+  const emitDiff = emitIdentical ? "" : await unifiedDiff(v.exec, emitBefore, emitAfter, v.file);
   const onlyTargetFile = v.changedFiles.every((f) => f === v.file);
   const buildOk = await runCmd(v.exec, v.buildCmd, v.worktree);
   const testsOk = buildOk && (await runCmd(v.exec, v.testCmd, v.worktree));
@@ -110,6 +152,7 @@ export async function verify(v: VerifyInput): Promise<VerifyResult> {
     testsOk,
     bannedHits,
     emitIdentical,
+    emitDiff,
     onlyTargetFile,
     reasons,
   };

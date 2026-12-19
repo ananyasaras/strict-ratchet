@@ -4,12 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { realExec, type Exec } from "../src/exec.js";
-import { BANNED, buildTask, CHECK_CMD, CHECK_SCRIPT, installCheck, parseTirionResult, tirionArgs, TirionLauncher, writeTask } from "../src/fixer.js";
+import { BANNED, buildTask, parseCost, CHECK_CMD, CHECK_SCRIPT, installCheck, parseTirionResult, tirionArgs, TirionLauncher, writeTask } from "../src/fixer.js";
 import { GhError, GhOps } from "../src/gh.js";
 import { GitError, GitOps } from "../src/git.js";
 import { decideMerge } from "../src/merger.js";
 import { SonarClient, type FetchJson } from "../src/sonar.js";
-import { emit, scanBanned, snapshot, verify } from "../src/verify.js";
+import { emit, normalizeJs, sameEmit, scanBanned, snapshot, unifiedDiff, verify } from "../src/verify.js";
 import { FIXED, git, makeOrigin, ok, SRC } from "./env.js";
 
 const tmp = () => mkdtempSync(join(tmpdir(), "u-"));
@@ -230,6 +230,46 @@ describe("fixer task and retry", () => {
     expect((await new TirionLauncher(exec, "tirion").run("/t", "/w")).status).toBe("ok");
     expect(n).toBe(3);
     expect((await new TirionLauncher(async () => ({ code: 75, stdout: "", stderr: "" }), "tirion").run("/t", "/w")).status).toBe("connection_lost");
+  });
+});
+
+describe("emit comparison and cost", () => {
+  const opts = { target: 7, module: 1 };
+  const e = (src: string) => emit(src, "a.ts", opts);
+  it("treats a type assertion's extra parentheses as identical, a runtime change as different", () => {
+    const a = e("export class E { s: string | undefined; constructor(c?: Error, t?: string) { this.s = c?.stack ?? t ?? undefined; } }");
+    const b = e("export class E { s: string | undefined; constructor(c?: Error, t?: string) { this.s = (c?.stack ?? t ?? undefined) as string | undefined; } }");
+    expect(a).not.toBe(b);
+    expect(sameEmit(a, b)).toBe(true);
+    expect(sameEmit(e("export const x = (1 + 2) * 3;"), e("export const x = 1 + 2 * 3;"))).toBe(false);
+    expect(normalizeJs(e("export const x = ((1 + 2)) * 3;"))).toContain("(1 + 2) * 3");
+    expect(sameEmit(e("export const f = () => ({ a: 1 });"), e("export const f = () => ({ a: 1 } as { a: number });"))).toBe(true);
+    expect(sameEmit(e("export const x = (a: number) => a + 1;"), e("export const x = (a: number) => a + 2;"))).toBe(false);
+  });
+  it("prints a unified diff of two emits", async () => {
+    const d = await unifiedDiff(realExec, "a\nb\n", "a\nc\n", "f.ts");
+    expect(d).toContain("--- a/f.ts");
+    expect(d).toContain("-b");
+    expect(d).toContain("+c");
+    expect(await unifiedDiff(realExec, "a\n", "a\n", "f.ts")).toBe("");
+  });
+  it("puts the emit diff into the retry task", () => {
+    const t = buildTask({ file: "a.ts", diags: [], reproduceCommand: CHECK_CMD, emitDiff: "-x\n+y\n" });
+    expect(t).toContain("byte-identical");
+    expect(t).toContain("+y");
+    expect(t).toContain("Fix types only");
+  });
+  it("reads the run's own micros, never the reference price", () => {
+    const usage = {
+      pricing_status: [{ reference_input_usd_micros_per_mtok: 2000000, reference_output_usd_micros_per_mtok: 10000000 }],
+      total_usd_micros: 90000,
+      subscription_covered_usd_micros: 90000,
+      requests: [{ estimated_usd_micros: 384 }],
+    };
+    expect(parseCost(usage)).toEqual({ costUsd: 0.09, costMicros: 90000, coveredUsd: 0.09, coveredMicros: 90000 });
+    expect(parseCost({ pricing_status: [{ reference_input_usd_micros_per_mtok: 2000000 }] }).costUsd).toBeUndefined();
+    expect(parseCost({ requests: [{ estimated_usd_micros: 384 }, { estimated_usd_micros: 16 }] })).toMatchObject({ costMicros: 400, costUsd: 0.0004 });
+    expect(parseCost({ cost_usd: 0.5 })).toMatchObject({ costUsd: 0.5, costMicros: 500000 });
   });
 });
 

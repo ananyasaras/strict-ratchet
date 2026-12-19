@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { PROJECT_ROOT, resolveStateDir } from "../src/config.js";
@@ -15,7 +15,7 @@ import { Ledger } from "../src/ledger/ledger.js";
 import { RunLog } from "../src/log/runLog.js";
 import { RunRecorder } from "../src/omega/runRecorder.js";
 import { SonarClient } from "../src/sonar.js";
-import { fakeExec, fixAndReport, forkInfo, makeOrigin, ok, SRC, type FakeOpts } from "./env.js";
+import { fakeExec, fixAndReport, FIXED, forkInfo, makeOrigin, ok, SRC, type FakeOpts } from "./env.js";
 
 const gateFetch = (status: string) => async () => ({ ok: true, status: 200, json: async () => ({ projectStatus: { status } }) });
 const item = { fileId: fileId("me/fork", "a.ts"), repo: "me/fork", file: "a.ts", strictErrors: 1 };
@@ -75,6 +75,33 @@ describe("per-item workflow", () => {
     expect(out.costUsd).toBe(1);
     expect(s.state()).toBe("parked");
     expect(s.fake.state.tirionCalls).toBe(2);
+  });
+
+  it("retries once with the emit diff when the fix changed the JS, then merges", async () => {
+    const runtime = (cwd: string) => {
+      writeFileSync(join(cwd, "a.ts"), "export function f(a: number) { return a + 1; }\n");
+      return ok(JSON.stringify({ outcome: { status: "ok" } }));
+    };
+    const s = await setup({ tirion: (cwd, call) => (call === 1 ? runtime(cwd) : (writeFileSync(join(cwd, "a.ts"), FIXED), ok(JSON.stringify({ outcome: { status: "ok" } })))) }, "OK");
+    const out = await processItem(item, s.deps);
+    expect(out.stop?.kind).toBe("merged");
+    expect(s.fake.state.tirionCalls).toBe(2);
+    const task = readFileSync(join(s.stateDir, "tasks", `${item.fileId}.1.md`), "utf8");
+    expect(task).toContain("byte-identical");
+    expect(task).toContain("+function f(a) { return a + 1; }");
+  });
+
+  it("parks when the emit differs on the retry too", async () => {
+    const runtime = (cwd: string) => {
+      writeFileSync(join(cwd, "a.ts"), "export function f(a: number) { return a + 1; }\n");
+      return ok(JSON.stringify({ outcome: { status: "ok" } }));
+    };
+    const s = await setup({ tirion: (cwd) => runtime(cwd) }, "OK");
+    const out = await processItem(item, s.deps);
+    expect(out.stop).toMatchObject({ kind: "parked" });
+    expect(out.stop?.reason).toContain("transpiled JS differs");
+    expect(s.fake.state.tirionCalls).toBe(2);
+    expect(s.fake.state.created).toBe(false);
   });
 
   it("hands to a human when the gate gives no verdict or CI is red", async () => {
