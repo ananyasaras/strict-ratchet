@@ -14,7 +14,7 @@ export const STATES = [
 export type State = (typeof STATES)[number];
 
 export const TRANSITIONS: Record<State, readonly State[]> = {
-  queued: ["fixing", "parked"],
+  queued: ["fixing", "parked", "pr_for_human"],
   fixing: ["patched", "parked", "waiting_for_reset"],
   patched: ["pushed", "parked"],
   pushed: ["pr_open", "parked"],

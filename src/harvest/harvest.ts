@@ -1,0 +1,98 @@
+import { createHash } from "node:crypto";
+import { dirname, relative, resolve } from "node:path";
+import ts from "typescript";
+
+export interface HarvestItem {
+  /** Stable id: sha256(repo name + relative path), first 12 hex chars. */
+  fileId: string;
+  repo: string;
+  /** Path relative to the repo root, with forward slashes. */
+  file: string;
+  /** Errors that appear only when `strict` is on. */
+  strictErrors: number;
+}
+
+export interface HarvestResult {
+  repo: string;
+  repoPath: string;
+  emitDecoratorMetadata: boolean;
+  /** Ordered by fewest strict-only errors first, then by path. */
+  items: HarvestItem[];
+}
+
+export function fileId(repo: string, file: string): string {
+  return createHash("sha256").update(`${repo}:${file}`).digest("hex").slice(0, 12);
+}
+
+const STRICT_FLAGS: ts.CompilerOptions = {
+  strict: true,
+  noImplicitAny: true,
+  strictNullChecks: true,
+  strictFunctionTypes: true,
+  strictBindCallApply: true,
+  strictPropertyInitialization: true,
+  noImplicitThis: true,
+  useUnknownInCatchVariables: true,
+  alwaysStrict: true,
+};
+
+function diagnose(fileNames: string[], options: ts.CompilerOptions): ts.Diagnostic[] {
+  const o: ts.CompilerOptions = { ...options, noEmit: true, incremental: false, composite: false };
+  delete o.declaration;
+  delete o.declarationMap;
+  delete o.emitDeclarationOnly;
+  delete o.tsBuildInfoFile;
+  const program = ts.createProgram(fileNames, o);
+  return ts
+    .getPreEmitDiagnostics(program)
+    .filter((d) => d.file !== undefined && !d.file.fileName.includes("/node_modules/"));
+}
+
+function diagKey(d: ts.Diagnostic): string {
+  const msg = ts.flattenDiagnosticMessageText(d.messageText, " ").replace(/'[^']*'/g, "''");
+  return `${d.file?.fileName ?? ""}|${d.code}|${msg}`;
+}
+
+/** Strict-only diagnostics: (errors with strict on) minus (errors under the repo's own config), as a multiset. */
+export function strictOnlyDiagnostics(strict: ts.Diagnostic[], base: ts.Diagnostic[]): ts.Diagnostic[] {
+  const seen = new Map<string, number>();
+  for (const d of base) seen.set(diagKey(d), (seen.get(diagKey(d)) ?? 0) + 1);
+  const only: ts.Diagnostic[] = [];
+  for (const d of strict) {
+    const k = diagKey(d);
+    const n = seen.get(k) ?? 0;
+    if (n > 0) seen.set(k, n - 1);
+    else only.push(d);
+  }
+  return only;
+}
+
+export function harvestRepo(repo: string, repoPath: string): HarvestResult {
+  const root = resolve(repoPath);
+  const cfgPath = ts.findConfigFile(root, ts.sys.fileExists, "tsconfig.json");
+  if (!cfgPath) throw new Error(`No tsconfig.json under ${root}`);
+  const raw = ts.readConfigFile(cfgPath, ts.sys.readFile);
+  if (raw.error) throw new Error(ts.flattenDiagnosticMessageText(raw.error.messageText, "\n"));
+  const parsed = ts.parseJsonConfigFileContent(raw.config, ts.sys, dirname(cfgPath));
+
+  const base = diagnose(parsed.fileNames, parsed.options);
+  const strict = diagnose(parsed.fileNames, { ...parsed.options, ...STRICT_FLAGS });
+  const only = strictOnlyDiagnostics(strict, base);
+
+  const counts = new Map<string, number>();
+  for (const d of only) {
+    const rel = relative(root, d.file?.fileName ?? "").split("\\").join("/");
+    counts.set(rel, (counts.get(rel) ?? 0) + 1);
+  }
+  const items = [...counts.entries()]
+    .map(([file, strictErrors]) => ({ fileId: fileId(repo, file), repo, file, strictErrors }))
+    .sort((a, b) => a.strictErrors - b.strictErrors || a.file.localeCompare(b.file));
+  return { repo, repoPath: root, emitDecoratorMetadata: parsed.options.emitDecoratorMetadata === true, items };
+}
+
+/** Merges several harvests into one queue order: fewest errors first, then repo, then path. */
+export function mergeQueue(results: HarvestResult[]): HarvestItem[] {
+  return results
+    .flatMap((r) => r.items)
+    .sort((a, b) => a.strictErrors - b.strictErrors || a.repo.localeCompare(b.repo) || a.file.localeCompare(b.file));
+}
