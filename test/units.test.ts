@@ -177,13 +177,36 @@ describe("fixer", () => {
   });
   it("classifies results", () => {
     expect(parseTirionResult(0, "not json", "").status).toBe("ok");
-    expect(parseTirionResult(1, JSON.stringify({ error: "boom" }), "")).toMatchObject({ status: "failed", detail: "boom" });
+    expect(parseTirionResult(1, JSON.stringify({ error: "boom" }), "")).toMatchObject({ status: "failed", detail: expect.stringContaining("error: boom") });
     expect(parseTirionResult(1, "", "").detail).toBe("exit 1");
+    const lines = Array.from({ length: 50 }, (_, i) => `line ${i}`).join("\n");
+    const f = parseTirionResult(1, JSON.stringify({ outcome: { status: "failed" }, usage: { cost_usd: 1 }, error: lines }), `${lines}\nREAL CAUSE`);
+    expect(f.detail).toContain("exit 1");
+    expect(f.detail).toContain("outcome: failed");
+    expect(f.detail).toContain("cost_usd");
+    expect(f.detail).toContain("REAL CAUSE");
+    expect(f.detail).not.toContain("line 0\n");
+    expect(parseTirionResult(75, "", "unreachable").status).toBe("connection_lost");
     expect(parseTirionResult(0, JSON.stringify({ outcome: { status: "failed" } }), "").status).toBe("failed");
     const limit = parseTirionResult(1, JSON.stringify({ error: "usage limit reached, resets at 2026-12-20T05:00:00Z" }), "");
     expect(limit).toMatchObject({ status: "usage_limit", resetAt: "2026-12-20T05:00:00Z" });
     expect(parseTirionResult(1, JSON.stringify({ error: "rate limit", reset_at: "X" }), "").resetAt).toBe("X");
     expect(parseTirionResult(1, "", "quota exceeded")).toMatchObject({ status: "usage_limit", resetAt: undefined });
+  });
+});
+
+describe("fixer task and retry", () => {
+  it("tells Tirion to redirect tsc output instead of piping", () => {
+    const t = buildTask({ file: "a.ts", diags: [], reproduceCommand: "npx tsc --noEmit --strict -p tsconfig.json" });
+    expect(t).toContain("npx tsc --noEmit --strict -p tsconfig.json > .ratchet-tsc.txt");
+    expect(t).toContain("no pipes");
+  });
+  it("reruns on exit 75 and stops once it succeeds", async () => {
+    let n = 0;
+    const exec: Exec = async () => (++n < 3 ? { code: 75, stdout: "", stderr: "lost" } : { code: 0, stdout: "{}", stderr: "" });
+    expect((await new TirionLauncher(exec, "tirion").run("/t", "/w")).status).toBe("ok");
+    expect(n).toBe(3);
+    expect((await new TirionLauncher(async () => ({ code: 75, stdout: "", stderr: "" }), "tirion").run("/t", "/w")).status).toBe("connection_lost");
   });
 });
 

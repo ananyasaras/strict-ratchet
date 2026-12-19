@@ -74,7 +74,7 @@ export class GitOps {
       .filter((l) => l.length > 3)
       .map((l) => l.slice(3).trim());
     const committed = (await this.git(wt, ["diff", "--name-only", since])).split("\n").filter((l) => l !== "");
-    return [...new Set([...dirty, ...committed])].filter((p) => p !== "node_modules");
+    return [...new Set([...dirty, ...committed])].filter((p) => p !== "node_modules" && p !== ".ratchet-tsc.txt");
   }
 
   async diff(wt: string, since = "HEAD"): Promise<string> {

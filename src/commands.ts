@@ -5,7 +5,7 @@ import { TirionLauncher } from "./fixer.js";
 import type { Exec } from "./exec.js";
 import { GhOps, type RepoInfo } from "./gh.js";
 import { GitOps } from "./git.js";
-import { harvestRepo, type HarvestItem } from "./harvest/harvest.js";
+import { harvestRepo, isTestPath, type HarvestItem } from "./harvest/harvest.js";
 import { processItem, type FlowDeps, type ItemOutcome } from "./item/flow.js";
 import { Ledger } from "./ledger/ledger.js";
 import { RunLog, defaultLogPath } from "./log/runLog.js";
@@ -166,6 +166,7 @@ export function selectItems(queue: ReturnType<typeof openQueue>, ledger: Ledger,
     .list({ state: "done" })
     .filter((q) => q.result?.["outcome"] === "fix")
     .map((q) => q.payload as unknown as HarvestItem)
+    .sort((a, b) => Number(isTestPath(a.file)) - Number(isTestPath(b.file)))
     .filter((p) => p.repo === repo)
     .filter((p) => {
       const e = ledger.list().find((l) => l.repo === p.repo && l.file === p.file);

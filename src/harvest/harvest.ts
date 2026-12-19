@@ -123,9 +123,14 @@ export function harvestRepo(repo: string, repoPath: string): HarvestResult {
   return { repo, repoPath: root, emitDecoratorMetadata: parsed.options.emitDecoratorMetadata === true, items };
 }
 
-/** Merges several harvests into one queue order: fewest errors first, then repo, then path. */
+/** Tests and integration fixtures rank after production sources. */
+export function isTestPath(file: string): boolean {
+  return /(^|\/)(__[a-z]+__|tests?|spec)\/|\.(test|spec)\.[cm]?[jt]sx?$/.test(file);
+}
+
+/** Merges several harvests into one queue order: src before tests, then fewest errors, then repo, then path. */
 export function mergeQueue(results: HarvestResult[]): HarvestItem[] {
   return results
     .flatMap((r) => r.items)
-    .sort((a, b) => a.strictErrors - b.strictErrors || a.repo.localeCompare(b.repo) || a.file.localeCompare(b.file));
+    .sort((a, b) => Number(isTestPath(a.file)) - Number(isTestPath(b.file)) || a.strictErrors - b.strictErrors || a.repo.localeCompare(b.repo) || a.file.localeCompare(b.file));
 }

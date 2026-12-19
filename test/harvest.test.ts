@@ -16,6 +16,12 @@ describe("harvest", () => {
     expect(results[0]?.emitDecoratorMetadata).toBe(false);
   });
 
+  it("ranks src before tests and integration fixtures", () => {
+    const mk = (file: string, strictErrors: number) => ({ fileId: file, repo: "r", file, strictErrors });
+    const order = mergeQueue([{ repo: "r", repoPath: "/r", emitDecoratorMetadata: false, items: [mk("__integration__/a.test.ts", 1), mk("src/b.ts", 5), mk("src/a.test.ts", 1)] }]).map((i) => i.file);
+    expect(order).toEqual(["src/b.ts", "__integration__/a.test.ts", "src/a.test.ts"]);
+  });
+
   it("uses stable file ids", () => {
     expect(fileId("fork-a", "a.ts")).toBe(fileId("fork-a", "a.ts"));
     expect(fileId("fork-a", "a.ts")).not.toBe(fileId("fork-b", "a.ts"));

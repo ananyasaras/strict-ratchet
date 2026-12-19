@@ -218,6 +218,11 @@ async function runWorkflow(item: HarvestItem, ctx: ItemCtx, d: FlowDeps, save: (
       ctx.waitUntil = until;
       d.log.append("provider_wait", { fileId: ctx.fileId, resetAt: until, reported: r.resetAt !== undefined });
       halt("wait", `usage limit; retry after ${until}`, "waiting_for_reset");
+    } else if (r.status === "connection_lost") {
+      const until = new Date(now().getTime() + 15 * 60_000).toISOString();
+      ctx.waitUntil = until;
+      d.log.append("provider_wait", { fileId: ctx.fileId, resetAt: until, reported: false, reason: "connection lost (exit 75)" });
+      halt("wait", `provider unreachable; retry after ${until}`, "waiting_for_reset");
     } else if (r.status === "failed") {
       halt("parked", `fixer failed: ${r.detail}`, "parked");
     }
