@@ -47,6 +47,7 @@ export function fakeExec(url: string, o: FakeOpts = {}) {
   const pr = { number: 7, url: "https://example.invalid/pull/7", state: "OPEN" };
   const exec: Exec = async (cmd, args, opts) => {
     if (cmd === "npm") return ok();
+    if (cmd === "node") return ok("3\n");
     if (cmd === "tirion") {
       state.tirionCalls += 1;
       return (o.tirion ?? fixAndReport)(opts?.cwd ?? "", state.tirionCalls);
@@ -69,7 +70,7 @@ export function fakeExec(url: string, o: FakeOpts = {}) {
       if (a === "pr" && b === "view") {
         return ok(
           args.includes("statusCheckRollup")
-            ? JSON.stringify({ statusCheckRollup: [{ status: "COMPLETED", conclusion: o.ci ?? "SUCCESS" }] })
+            ? JSON.stringify({ statusCheckRollup: [{ name: "ratchet-ci", status: "COMPLETED", conclusion: o.ci ?? "SUCCESS" }, { name: "Build", status: "COMPLETED", conclusion: "FAILURE" }] })
             : JSON.stringify({ state: state.merged ? "MERGED" : "OPEN" }),
         );
       }

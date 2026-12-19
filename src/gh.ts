@@ -16,6 +16,9 @@ export interface PrInfo {
   state: "OPEN" | "CLOSED" | "MERGED";
 }
 
+/** Name of the workflow and job that templates/fork/ratchet-ci.yml defines. */
+export const RATCHET_CHECK = "ratchet-ci";
+
 export type CiState = "green" | "pending" | "red";
 
 /** Deterministic gh. Always scoped with --repo to the fork; upstream is never named. */
@@ -42,7 +45,7 @@ export class GhOps {
       url: raw.url,
       isFork: raw.isFork,
       parent: p?.owner?.login && p.name ? `${p.owner.login}/${p.name}` : undefined,
-      defaultBranch: raw.defaultBranchRef?.name ?? "main",
+      defaultBranch: raw.defaultBranchRef?.name ?? "",
     };
   }
 
@@ -66,12 +69,12 @@ export class GhOps {
     return { pr, created: true };
   }
 
-  /** CI state of a PR, ignoring the SonarQube check (the gate is read from SonarQube itself). */
+  /** CI state of a PR from the `ratchet-ci` check only. SonarQube (read from its own gate) and upstream's workflows are ignored. */
   async ciState(repo: string, number: number): Promise<CiState> {
     const raw = JSON.parse(await this.gh(["pr", "view", String(number), "--repo", repo, "--json", "statusCheckRollup"])) as {
-      statusCheckRollup?: { name?: string; status?: string; conclusion?: string; state?: string; context?: string }[];
+      statusCheckRollup?: { name?: string; workflowName?: string; status?: string; conclusion?: string; state?: string; context?: string }[];
     };
-    const checks = raw.statusCheckRollup ?? [];
+    const checks = (raw.statusCheckRollup ?? []).filter((c) => c.name === RATCHET_CHECK || c.workflowName === RATCHET_CHECK);
     if (checks.length === 0) return "pending";
     let pending = false;
     for (const c of checks) {

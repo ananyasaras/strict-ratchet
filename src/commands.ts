@@ -56,6 +56,7 @@ export function render(template: string, vars: Record<string, string>): string {
 export async function checkedFork(gh: GhOps, opts: CommonOpts): Promise<RepoInfo> {
   const info = await gh.repoInfo(opts.repo);
   if (!info.isFork) throw new UsageError(`${info.nameWithOwner} is not a fork`);
+  if (!info.defaultBranch) throw new UsageError(`could not detect the default branch of ${info.nameWithOwner}`);
   if (info.nameWithOwner.split("/")[0] !== opts.owner) throw new UsageError(`${info.nameWithOwner} is not owned by ${opts.owner}`);
   return info;
 }
@@ -63,6 +64,13 @@ export async function checkedFork(gh: GhOps, opts: CommonOpts): Promise<RepoInfo
 export interface InitForkResult {
   prUrl: string | undefined;
   skipped: boolean;
+}
+
+async function countWithCheck(exec: Exec, wt: string): Promise<number> {
+  const r = await exec("node", [".github/ratchet-check.mjs", "--count"], { cwd: wt, timeoutMs: 600_000 });
+  const n = Number(r.stdout.trim());
+  if (r.code !== 0 || !Number.isInteger(n)) throw new UsageError(`baseline count failed: ${(r.stderr || r.stdout).trim().slice(0, 200)}`);
+  return n;
 }
 
 /** Opens a PR on the fork that adds the CI workflow, the ratchet check and sonar-project.properties. */
@@ -83,6 +91,7 @@ export async function initFork(opts: CommonOpts, exec: Exec, log: RunLog, baseli
   const wt = join(opts.stateDir, "worktrees", "init-ci");
   const branch = "ratchet/init-ci";
   await git.ensureWorktree(repoDir, wt, branch, base);
+  await git.resetToBase(wt, base);
 
   const pkg = JSON.parse(readFileSync(join(wt, "package.json"), "utf8")) as { scripts?: Record<string, string> };
   const hasTests = Boolean(pkg.scripts?.["test"]);
@@ -101,7 +110,8 @@ export async function initFork(opts: CommonOpts, exec: Exec, log: RunLog, baseli
   };
   put("ratchet-ci.yml", ".github/workflows/ratchet-ci.yml", true);
   put("ratchet-check.mjs", ".github/ratchet-check.mjs", false);
-  const total = baselineTotal ?? harvestRepo(fork.nameWithOwner, wt).items.reduce((n, i) => n + i.strictErrors, 0);
+  // The baseline comes from the exact script and install CI runs, never from our own TypeScript.
+  const total = baselineTotal ?? (await countWithCheck(exec, wt));
   writeFileSync(join(wt, ".github/ratchet-baseline.json"), JSON.stringify({ total }) + "\n");
   const files = [".github/workflows/ratchet-ci.yml", ".github/ratchet-check.mjs", ".github/ratchet-baseline.json"];
   if (!existsSync(join(wt, "sonar-project.properties"))) {
@@ -109,7 +119,7 @@ export async function initFork(opts: CommonOpts, exec: Exec, log: RunLog, baseli
     files.push("sonar-project.properties");
   }
   await git.commitFile(wt, files, "Add ratchet CI workflow and SonarQube config");
-  const pushed = await git.push(wt, branch);
+  const pushed = await git.push(wt, branch, true);
   const { pr, created } = await gh.ensurePr(fork.nameWithOwner, branch, base, "Add ratchet CI workflow", "Adds build, tests with coverage, a ratchet check and a SonarQube scan.");
   log.append("init_fork.pr", { repo: fork.nameWithOwner, pr: pr.number, url: pr.url, created, pushed, baseline: total });
   return { prUrl: pr.url, skipped: false };

@@ -71,7 +71,11 @@ describe("gh", () => {
   };
   it("parses repo info, including a fork without parent data", async () => {
     const gh = new GhOps(canned({ code: 0, stdout: JSON.stringify({ nameWithOwner: "a/b", url: "u", isFork: false }) }));
-    expect(await gh.repoInfo("a/b")).toEqual({ nameWithOwner: "a/b", url: "u", isFork: false, parent: undefined, defaultBranch: "main" });
+    expect(await gh.repoInfo("a/b")).toEqual({ nameWithOwner: "a/b", url: "u", isFork: false, parent: undefined, defaultBranch: "" });
+  });
+  it("reports the fork's real default branch, never assuming main", async () => {
+    const gh = new GhOps(canned({ code: 0, stdout: JSON.stringify({ nameWithOwner: "a/b", url: "u", isFork: true, defaultBranchRef: { name: "master" } }) }));
+    expect((await gh.repoInfo("a/b")).defaultBranch).toBe("master");
   });
   it("throws GhError on failure", async () => {
     await expect(new GhOps(canned({ code: 1, stdout: "" })).repoInfo("a/b")).rejects.toThrow(GhError);
@@ -85,13 +89,17 @@ describe("gh", () => {
     await expect(new GhOps(canned({ code: 0, stdout: "[]" })).ensurePr("a/b", "br", "main", "t", "b")).rejects.toThrow(/not found/);
   });
   const rollup = (checks: unknown[]) => new GhOps(canned({ code: 0, stdout: JSON.stringify({ statusCheckRollup: checks }) }));
-  it("summarises CI", async () => {
+  it("summarises CI from the ratchet-ci check only", async () => {
+    const r = "ratchet-ci";
     expect(await rollup([]).ciState("a/b", 1)).toBe("pending");
-    expect(await rollup([{ status: "COMPLETED", conclusion: "SUCCESS" }, { status: "COMPLETED", conclusion: "SKIPPED" }]).ciState("a/b", 1)).toBe("green");
-    expect(await rollup([{ status: "IN_PROGRESS" }]).ciState("a/b", 1)).toBe("pending");
-    expect(await rollup([{ status: "COMPLETED", conclusion: "FAILURE" }]).ciState("a/b", 1)).toBe("red");
-    expect(await rollup([{ state: "SUCCESS" }]).ciState("a/b", 1)).toBe("green");
-    expect(await rollup([{ state: "PENDING" }]).ciState("a/b", 1)).toBe("pending");
+    expect(await rollup([{ name: "Build", status: "COMPLETED", conclusion: "SUCCESS" }]).ciState("a/b", 1)).toBe("pending");
+    expect(await rollup([{ name: r, status: "COMPLETED", conclusion: "SUCCESS" }, { name: r, status: "COMPLETED", conclusion: "SKIPPED" }]).ciState("a/b", 1)).toBe("green");
+    expect(await rollup([{ name: r, status: "COMPLETED", conclusion: "SUCCESS" }, { name: "Build", status: "COMPLETED", conclusion: "FAILURE" }, { name: "CI/validate", status: "IN_PROGRESS" }, { name: "SonarQube", state: "FAILURE" }]).ciState("a/b", 1)).toBe("green");
+    expect(await rollup([{ workflowName: r, status: "COMPLETED", conclusion: "SUCCESS" }]).ciState("a/b", 1)).toBe("green");
+    expect(await rollup([{ name: r, status: "IN_PROGRESS" }]).ciState("a/b", 1)).toBe("pending");
+    expect(await rollup([{ name: r, status: "COMPLETED", conclusion: "FAILURE" }]).ciState("a/b", 1)).toBe("red");
+    expect(await rollup([{ name: r, state: "SUCCESS" }]).ciState("a/b", 1)).toBe("green");
+    expect(await rollup([{ name: r, state: "PENDING" }]).ciState("a/b", 1)).toBe("pending");
     expect(await new GhOps(canned({ code: 0, stdout: "{}" })).ciState("a/b", 1)).toBe("pending");
   });
   it("merges only open PRs", async () => {

@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { PROJECT_ROOT, resolveStateDir } from "../src/config.js";
@@ -15,7 +15,7 @@ import { Ledger } from "../src/ledger/ledger.js";
 import { RunLog } from "../src/log/runLog.js";
 import { RunRecorder } from "../src/omega/runRecorder.js";
 import { SonarClient } from "../src/sonar.js";
-import { fakeExec, fixAndReport, forkInfo, makeOrigin, ok, type FakeOpts } from "./env.js";
+import { fakeExec, fixAndReport, forkInfo, makeOrigin, ok, SRC, type FakeOpts } from "./env.js";
 
 const gateFetch = (status: string) => async () => ({ ok: true, status: 200, json: async () => ({ projectStatus: { status } }) });
 const item = { fileId: fileId("me/fork", "a.ts"), repo: "me/fork", file: "a.ts", strictErrors: 1 };
@@ -156,6 +156,57 @@ describe("commands", () => {
     await initFork(opts(stateDir), fake.exec, log, 5);
     const present = fakeExec(origin.url, { workflowPresent: true });
     expect((await initFork(opts(stateDir), present.exec, log)).skipped).toBe(true);
+  });
+
+  it("init-fork updates its own existing ratchet/init-ci branch on rerun, from a fresh clone", async () => {
+    const origin = makeOrigin();
+    const fake = fakeExec(origin.url);
+    const first = mkdtempSync(join(tmpdir(), "re1-"));
+    await initFork(opts(first), fake.exec, new RunLog(join(first, "l.jsonl")), 5);
+    const sha = () => execFileSync("git", ["-C", origin.bare, "rev-parse", "ratchet/init-ci"]).toString().trim();
+    const before = sha();
+    // A different state dir has no local branch, so its commit diverges from the remote one.
+    const second = mkdtempSync(join(tmpdir(), "re2-"));
+    const r = await initFork(opts(second), fake.exec, new RunLog(join(second, "l.jsonl")));
+    expect(r.skipped).toBe(false);
+    expect(sha()).not.toBe(before);
+    const baseline = execFileSync("git", ["-C", origin.bare, "show", "ratchet/init-ci:.github/ratchet-baseline.json"]).toString();
+    expect(JSON.parse(baseline)).toEqual({ total: 3 });
+    const main = execFileSync("git", ["-C", origin.bare, "rev-list", "--count", "main"]).toString().trim();
+    expect(main).toBe("1");
+  });
+
+  it("refuses to force-push a non-ratchet branch", async () => {
+    const origin = makeOrigin();
+    const fake = fakeExec(origin.url);
+    const dir = mkdtempSync(join(tmpdir(), "guard-"));
+    const g = new GitOps(fake.exec);
+    await g.ensureClone(`${origin.url}.git`, join(dir, "c"));
+    await g.ensureWorktree(join(dir, "c"), join(dir, "w"), "main2", "main");
+    await g.push(join(dir, "w"), "main2");
+    writeFileSync(join(dir, "w", "x"), "1");
+    await g.commitFile(join(dir, "w"), "x", "m");
+    await g.resetToBase(join(dir, "w"), "main");
+    writeFileSync(join(dir, "w", "y"), "1");
+    await g.commitFile(join(dir, "w"), "y", "m");
+    await expect(g.push(join(dir, "w"), "main2", true)).rejects.toThrow(/non-ratchet/);
+  });
+
+  it("the check script counts strict-only errors, skips .github/, and --count matches the CI mode", () => {
+    const dir = mkdtempSync(join(tmpdir(), "script-"));
+    mkdirSync(join(dir, ".github"));
+    writeFileSync(join(dir, "package.json"), "{}");
+    symlinkSync(join(PROJECT_ROOT, "node_modules"), join(dir, "node_modules"));
+    writeFileSync(join(dir, "tsconfig.json"), JSON.stringify({ compilerOptions: { target: "es2020", module: "commonjs", noEmit: true, allowJs: true, checkJs: true }, include: ["**/*"] }));
+    writeFileSync(join(dir, "a.ts"), SRC);
+    writeFileSync(join(dir, ".github", "b.ts"), SRC);
+    copyFileSync(join(PROJECT_ROOT, "templates/fork/ratchet-check.mjs"), join(dir, ".github", "ratchet-check.mjs"));
+    const run = (...a: string[]) => execFileSync("node", [".github/ratchet-check.mjs", ...a], { cwd: dir }).toString();
+    expect(run("--count").trim()).toBe("1");
+    writeFileSync(join(dir, ".github", "ratchet-baseline.json"), JSON.stringify({ total: 1 }));
+    expect(run()).toBe("strict-only errors: 1 (baseline 1)\n");
+    writeFileSync(join(dir, ".github", "ratchet-baseline.json"), JSON.stringify({ total: 0 }));
+    expect(() => run()).toThrow();
   });
 
   it("init-fork is idempotent from another cwd, over stale worktree dirs and branches", async () => {

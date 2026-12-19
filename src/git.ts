@@ -103,11 +103,24 @@ export class GitOps {
     return out.split(/\s+/)[0] || undefined;
   }
 
-  /** Pushes only when the remote branch differs. Returns whether it pushed. Never forces. */
-  async push(wt: string, branch: string): Promise<boolean> {
+  /** Resets our own branch to `origin/<base>`, so a rerun rebuilds it from the current default branch. */
+  async resetToBase(wt: string, base: string): Promise<void> {
+    await this.git(wt, ["reset", "--hard", `origin/${base}`]);
+  }
+
+  /**
+   * Pushes only when the remote branch differs. Returns whether it pushed. Never forces,
+   * except `ownBranch`: a `ratchet/*` branch of ours may be replaced, guarded by a lease on the sha we saw.
+   */
+  async push(wt: string, branch: string, ownBranch = false): Promise<boolean> {
     const [local, remote] = [await this.headSha(wt), await this.remoteSha(wt, branch)];
     if (local === remote) return false;
-    await this.git(wt, [...NET, "push", "origin", `HEAD:refs/heads/${branch}`]);
+    const args = [...NET, "push"];
+    if (ownBranch && remote !== undefined) {
+      if (!branch.startsWith("ratchet/")) throw new GitError(`refusing to overwrite non-ratchet branch ${branch}`);
+      args.push(`--force-with-lease=refs/heads/${branch}:${remote}`);
+    }
+    await this.git(wt, [...args, "origin", `HEAD:refs/heads/${branch}`]);
     return true;
   }
 }
