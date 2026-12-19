@@ -2,13 +2,13 @@
 import { existsSync, readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
-import { initFork, runFork, UsageError, type CommonOpts, type InitForkResult, type RunOpts, type RunReport } from "./commands.js";
+import { initFork, requeueItem, runFork, UsageError, type CommonOpts, type InitForkResult, type RunOpts, type RunReport } from "./commands.js";
 import { join } from "node:path";
 import { parseEnv, PROJECT_ROOT, resolveStateDir } from "./config.js";
 import { realExec } from "./exec.js";
 import { RunLog, defaultLogPath } from "./log/runLog.js";
 
-export const COMMANDS = ["init-fork", "harvest", "run", "night", "plug-test", "report"] as const;
+export const COMMANDS = ["init-fork", "harvest", "run", "requeue", "night", "plug-test", "report"] as const;
 export type Command = (typeof COMMANDS)[number];
 
 function isCommand(value: string | undefined): value is Command {
@@ -18,6 +18,7 @@ function isCommand(value: string | undefined): value is Command {
 export interface CliDeps {
   initFork(opts: CommonOpts): Promise<InitForkResult>;
   run(opts: RunOpts): Promise<RunReport>;
+  requeue?(fileId: string, stateDir: string): Promise<{ file: string; removedWorktree: boolean }>;
   env: Record<string, string | undefined>;
 }
 
@@ -28,6 +29,7 @@ function defaultDeps(): CliDeps {
     env: { ...fileEnv, ...process.env },
     initFork: (o) => initFork(o, realExec, new RunLog(defaultLogPath(new Date(), `${o.stateDir}/logs`))),
     run: (o) => runFork(o, { exec: realExec }),
+    requeue: (id, stateDir) => requeueItem({ fileId: id, stateDir }, realExec, new RunLog(defaultLogPath(new Date(), `${stateDir}/logs`))),
   };
 }
 
@@ -70,6 +72,14 @@ export async function main(argv: string[], out: (line: string) => void = console
     if (cmd === "init-fork") {
       const r = await deps.initFork(commonOpts(rest, deps.env));
       out(r.skipped ? "init-fork: workflow already present, nothing to do" : `init-fork: PR ${r.prUrl ?? ""}`);
+      return 0;
+    }
+    if (cmd === "requeue") {
+      const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { "state-dir": { type: "string" } } });
+      const id = positionals[0];
+      if (!id) throw new UsageError("usage: ratchet requeue <fileId> [--state-dir <abs>]");
+      const r = await (deps.requeue ?? (async () => ({ file: "", removedWorktree: false })))(id, resolveStateDir(values["state-dir"]));
+      out(`requeue: ${r.file} queued${r.removedWorktree ? ", stale worktree removed" : ""}`);
       return 0;
     }
     if (cmd === "run") {

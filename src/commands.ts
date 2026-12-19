@@ -239,3 +239,43 @@ export async function runFork(opts: RunOpts, deps: RunDeps, log?: RunLog): Promi
   ledger.close();
   return report;
 }
+
+export interface RequeueOpts {
+  fileId: string;
+  stateDir: string;
+  repo?: string;
+}
+
+/**
+ * Resets one parked item to queued and removes its stale worktree, branch and saved context.
+ * Only paths under the absolute state dir are touched.
+ */
+export async function requeueItem(opts: RequeueOpts, exec: Exec, log: RunLog): Promise<{ file: string; removedWorktree: boolean }> {
+  requireAbsolute(opts.stateDir);
+  if (!/^[0-9a-f]{12}$/.test(opts.fileId)) throw new UsageError(`not a file id: ${opts.fileId}`);
+  const state = resolve(opts.stateDir);
+  const ledger = new Ledger(join(state, "ledger.sqlite"));
+  try {
+    const ctxPath = join(state, "items", `${opts.fileId}.json`);
+    if (!existsSync(ctxPath)) throw new UsageError(`no saved item ${opts.fileId} in ${state}`);
+    const ctx = JSON.parse(readFileSync(ctxPath, "utf8")) as { repo: string; file: string; branch: string };
+    const entry = ledger.list().find((l) => l.repo === ctx.repo && l.file === ctx.file);
+    if (!entry) throw new UsageError(`no ledger entry for ${ctx.repo}/${ctx.file}`);
+    if (entry.state !== "parked") throw new UsageError(`${ctx.file} is ${entry.state}, only parked items can be requeued`);
+    const wt = join(state, "worktrees", opts.fileId);
+    const clone = join(state, "clones", ctx.repo.replace("/", "__"));
+    const had = existsSync(wt);
+    if (existsSync(join(clone, ".git"))) {
+      await exec("git", ["worktree", "remove", "--force", wt], { cwd: clone });
+      await exec("git", ["worktree", "prune"], { cwd: clone });
+      await exec("git", ["branch", "-D", `ratchet/${opts.fileId}`], { cwd: clone });
+    }
+    rmSync(wt, { recursive: true, force: true });
+    for (const ext of ["json", "cp.json"]) rmSync(join(state, "items", `${opts.fileId}.${ext}`), { force: true });
+    ledger.transition(entry.id, "queued");
+    log.append("item.requeued", { fileId: opts.fileId, repo: ctx.repo, file: ctx.file, removedWorktree: had });
+    return { file: ctx.file, removedWorktree: had };
+  } finally {
+    ledger.close();
+  }
+}

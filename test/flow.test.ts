@@ -5,7 +5,7 @@ import { isAbsolute, join } from "node:path";
 import { PROJECT_ROOT, resolveStateDir } from "../src/config.js";
 import { createOmega } from "@future-agi/omega-core";
 import { describe, expect, it } from "vitest";
-import { initFork, RATCHET_SCRIPT, render, requireSonarKey, runFork, UsageError, type RunOpts } from "../src/commands.js";
+import { initFork, requeueItem, RATCHET_SCRIPT, render, requireSonarKey, runFork, UsageError, type RunOpts } from "../src/commands.js";
 import { TirionLauncher } from "../src/fixer.js";
 import { GhOps } from "../src/gh.js";
 import { GitOps } from "../src/git.js";
@@ -266,6 +266,39 @@ describe("commands", () => {
     const g = new GitOps(fake.exec);
     await expect(g.ensureWorktree("rel", "/abs", "b", "main")).rejects.toThrow(/absolute/);
     await expect(g.ensureWorktree("/a/b", "/a", "b", "main")).rejects.toThrow(/contains the clone/);
+  });
+
+  it("requeue resets a parked item, removes only its worktree and logs it", async () => {
+    const origin = makeOrigin();
+    const fake = fakeExec(origin.url);
+    const stateDir = mkdtempSync(join(tmpdir(), "rq-"));
+    const log = new RunLog(join(stateDir, "l.jsonl"));
+    const it0 = { fileId: fileId("me/fork", "a.ts"), repo: "me/fork", file: "a.ts", strictErrors: 1 };
+    const g = new GitOps(fake.exec);
+    const clone = join(stateDir, "clones", "me__fork");
+    await g.ensureClone(`${origin.url}.git`, clone);
+    const ledger = new Ledger(join(stateDir, "ledger.sqlite"));
+    const e = ledger.enqueue("me/fork", "a.ts");
+    ledger.transition(e.id, "parked");
+    ledger.close();
+    const wt = join(stateDir, "worktrees", it0.fileId);
+    await g.ensureWorktree(clone, wt, `ratchet/${it0.fileId}`, "main");
+    mkdirSync(join(stateDir, "items"), { recursive: true });
+    writeFileSync(join(stateDir, "items", `${it0.fileId}.json`), JSON.stringify({ ...it0, branch: `ratchet/${it0.fileId}` }));
+    const keep = join(stateDir, "worktrees", "init-ci");
+    mkdirSync(keep, { recursive: true });
+    const r = await requeueItem({ fileId: it0.fileId, stateDir }, fake.exec, log);
+    expect(r).toEqual({ file: "a.ts", removedWorktree: true });
+    expect(existsSync(wt)).toBe(false);
+    expect(existsSync(keep)).toBe(true);
+    expect(existsSync(join(stateDir, "items", `${it0.fileId}.json`))).toBe(false);
+    const l2 = new Ledger(join(stateDir, "ledger.sqlite"));
+    expect(l2.list()[0]?.state).toBe("queued");
+    l2.close();
+    expect(readFileSync(join(stateDir, "l.jsonl"), "utf8")).toContain("item.requeued");
+    await expect(requeueItem({ fileId: it0.fileId, stateDir }, fake.exec, log)).rejects.toThrow(/no saved item/);
+    await expect(requeueItem({ fileId: "../x", stateDir }, fake.exec, log)).rejects.toThrow(/not a file id/);
+    await expect(requeueItem({ fileId: it0.fileId, stateDir: "rel" }, fake.exec, log)).rejects.toThrow(/absolute/);
   });
 
   it("refuses a non-fork or a foreign owner", async () => {
