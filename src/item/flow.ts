@@ -10,7 +10,7 @@ import {
   toolStep,
   type AgentWorkflowCheckpoint,
 } from "@future-agi/omega-core";
-import { buildTask, writeTask, type TirionLauncher } from "../fixer.js";
+import { buildTask, CHECK_CMD, installCheck, writeTask, type TirionLauncher } from "../fixer.js";
 import type { Exec } from "../exec.js";
 import type { GhOps, RepoInfo } from "../gh.js";
 import type { GitOps } from "../git.js";
@@ -40,6 +40,8 @@ export interface ItemCtx {
   before?: Snapshot;
   originalSource?: string;
   costUsd: number;
+  /** Tirion session ids of every fixer run, for tracing a parked item. */
+  sessions?: string[];
   waitUntil?: string;
   sonarIssues?: SonarIssue[];
   verify?: VerifyResult;
@@ -204,15 +206,17 @@ async function runWorkflow(item: HarvestItem, ctx: ItemCtx, d: FlowDeps, save: (
 
   const fix = step("fix", async () => {
     const diags = analyzeStrict(ctx.worktree).diags.filter((x) => x.file === ctx.file);
+    await installCheck(d.exec, ctx.worktree, ctx.file);
     const taskPath = join(d.stateDir, "tasks", `${ctx.fileId}.${ctx.attempt}.md`);
     writeTask(
       taskPath,
-      buildTask({ file: ctx.file, diags, reproduceCommand: "npx tsc --noEmit --strict -p tsconfig.json", sonarIssues: ctx.sonarIssues }),
+      buildTask({ file: ctx.file, diags, reproduceCommand: CHECK_CMD, sonarIssues: ctx.sonarIssues }),
     );
     d.log.append("fixer.start", { fileId: ctx.fileId, attempt: ctx.attempt, errors: diags.length });
     const r = await d.tirion.run(taskPath, ctx.worktree);
     ctx.costUsd += r.costUsd ?? 0;
-    d.log.append("fixer.end", { fileId: ctx.fileId, status: r.status, costUsd: r.costUsd ?? null, detail: r.detail });
+    if (r.sessionId) ctx.sessions = [...(ctx.sessions ?? []), r.sessionId];
+    d.log.append("fixer.end", { fileId: ctx.fileId, status: r.status, costUsd: r.costUsd ?? null, sessionId: r.sessionId ?? null, totalCostUsd: ctx.costUsd, detail: r.detail });
     if (r.status === "usage_limit") {
       const until = r.resetAt ?? new Date(now().getTime() + (d.defaultWaitMs ?? 5 * 3600_000)).toISOString();
       ctx.waitUntil = until;

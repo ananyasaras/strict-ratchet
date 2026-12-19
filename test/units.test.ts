@@ -1,9 +1,10 @@
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { PROJECT_ROOT } from "../src/config.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { realExec, type Exec } from "../src/exec.js";
-import { BANNED, buildTask, parseTirionResult, tirionArgs, TirionLauncher, writeTask } from "../src/fixer.js";
+import { BANNED, buildTask, CHECK_CMD, CHECK_SCRIPT, installCheck, parseTirionResult, tirionArgs, TirionLauncher, writeTask } from "../src/fixer.js";
 import { GhError, GhOps } from "../src/gh.js";
 import { GitError, GitOps } from "../src/git.js";
 import { decideMerge } from "../src/merger.js";
@@ -164,7 +165,7 @@ describe("fixer", () => {
   });
   it("launches headless with the exact flags and never allows network", async () => {
     const args = tirionArgs("/t/task.md", "/w");
-    expect(args).toEqual(["-p", "@/t/task.md", "--cd", "/w", "--access", "workspace", "--prompt-permission-mode", "fail-on-ask", "--format", "result-json", "--timeout", "900"]);
+    expect(args).toEqual(["-p", "@/t/task.md", "--cd", "/w", "--access", "workspace", "--prompt-permission-mode", "fail-on-ask", "--format", "result-json", "--timeout", "900", "--no-memory-auto-save"]);
     expect(args.join(" ")).not.toContain("allow-network");
     let seen: { cmd: string; args: string[]; cwd: string | undefined } | undefined;
     const exec: Exec = async (cmd, a, o) => {
@@ -196,10 +197,32 @@ describe("fixer", () => {
 });
 
 describe("fixer task and retry", () => {
-  it("tells Tirion to redirect tsc output instead of piping", () => {
-    const t = buildTask({ file: "a.ts", diags: [], reproduceCommand: "npx tsc --noEmit --strict -p tsconfig.json" });
-    expect(t).toContain("npx tsc --noEmit --strict -p tsconfig.json > .ratchet-tsc.txt");
+  it("gives Tirion a per-file check, tells it other files' errors are expected", () => {
+    const t = buildTask({ file: "a.ts", diags: [], reproduceCommand: CHECK_CMD });
+    expect(t).toContain("sh .ratchet-check.sh");
+    expect(t).toContain("OTHER files: they are expected");
     expect(t).toContain("no pipes");
+  });
+  it("extracts the session id and usage_usd cost", () => {
+    const r = parseTirionResult(1, JSON.stringify({ outcome: { status: "failed" }, usage: { usage_usd: 0.42 } }), "tirion: session sess_ab12cd");
+    expect(r).toMatchObject({ costUsd: 0.42, sessionId: "sess_ab12cd" });
+  });
+  it("check script exits 0 for a clean file even when another file fails, 1 for a failing file, never commits", async () => {
+    const dir = tmp();
+    git(dir, "init", "-q");
+    symlinkSync(join(PROJECT_ROOT, "node_modules"), join(dir, "node_modules"));
+    writeFileSync(join(dir, "tsconfig.json"), JSON.stringify({ compilerOptions: { target: "es2020", module: "commonjs", noEmit: true }, include: ["*.ts"] }));
+    writeFileSync(join(dir, "clean.ts"), FIXED);
+    writeFileSync(join(dir, "bad.ts"), SRC);
+    const run = async (file: string) => {
+      await installCheck(realExec, dir, file);
+      return (await realExec("sh", [CHECK_SCRIPT], { cwd: dir })).code;
+    };
+    expect(await run("clean.ts")).toBe(0);
+    expect(await run("bad.ts")).toBe(1);
+    writeFileSync(join(dir, "tsconfig.json"), "{ not json");
+    expect(await run("clean.ts")).not.toBe(0);
+    expect(git(dir, "status", "--porcelain")).not.toContain("ratchet");
   });
   it("reruns on exit 75 and stops once it succeeds", async () => {
     let n = 0;

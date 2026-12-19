@@ -1,5 +1,5 @@
-import { writeFileSync, mkdirSync } from "node:fs";
-import { dirname } from "node:path";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import type { Exec } from "./exec.js";
 import type { StrictDiag } from "./harvest/harvest.js";
 import type { SonarIssue } from "./sonar.js";
@@ -8,6 +8,39 @@ export const BANNED = ["any", "non-null assertion !", "as unknown as", "@ts-igno
 
 /** Scratch file the fixer redirects tsc output into (ignored by the change checks). */
 export const TSC_OUT = ".ratchet-tsc.txt";
+
+/** Per-file check Tirion runs; lives in the item worktree, never committed. */
+export const CHECK_SCRIPT = ".ratchet-check.sh";
+export const CHECK_CMD = `sh ${CHECK_SCRIPT}`;
+
+/**
+ * Exit 0 iff `file` has no strict error. Other files' errors are ignored. Exit 2 when tsc produced no
+ * diagnostics but failed (the check itself is broken), so a crash is never read as a pass.
+ */
+export function checkScript(file: string): string {
+  const q = `'${file.replace(/'/g, `'\\''`)}('`;
+  return [
+    "#!/bin/sh",
+    `npx --no-install tsc --noEmit --strict --pretty false -p tsconfig.json > ${TSC_OUT} 2>&1`,
+    "rc=$?",
+    `if grep -F ${q} ${TSC_OUT}; then exit 1; fi`,
+    `if [ "$rc" -ne 0 ] && { ! grep -q 'error TS' ${TSC_OUT} || grep -qE '^(error TS|tsconfig[^(]*\\()' ${TSC_OUT}; }; then echo 'tsc failed without file diagnostics, or tsconfig is broken' >&2; exit 2; fi`,
+    "exit 0",
+    "",
+  ].join("\n");
+}
+
+/** Writes the check into the worktree and lists it in the repo's info/exclude so it is never committed. */
+export async function installCheck(exec: Exec, worktree: string, file: string): Promise<void> {
+  writeFileSync(join(worktree, CHECK_SCRIPT), checkScript(file));
+  const r = await exec("git", ["rev-parse", "--git-path", "info/exclude"], { cwd: worktree });
+  if (r.code !== 0) throw new Error(`git rev-parse failed: ${r.stderr.trim()}`);
+  const path = resolve(worktree, r.stdout.trim());
+  mkdirSync(dirname(path), { recursive: true });
+  const have = existsSync(path) ? readFileSync(path, "utf8") : "";
+  const missing = [CHECK_SCRIPT, TSC_OUT].filter((l) => !have.split("\n").includes(l));
+  if (missing.length > 0) appendFileSync(path, `${have === "" || have.endsWith("\n") ? "" : "\n"}${missing.join("\n")}\n`);
+}
 
 export interface TaskInput {
   file: string;
@@ -25,17 +58,19 @@ export function buildTask(t: TaskInput): string {
     "## Errors (only these appear when `strict` is on)",
     ...t.diags.map((d) => `- line ${d.line}: TS${d.code} ${d.message}`),
     "",
-    "## Reproduce",
+    "## Check (run this exact command, nothing else)",
     "```sh",
     t.reproduceCommand,
     "```",
+    `It exits 0 only when \`${t.file}\` has no strict errors, and prints this file's remaining errors otherwise. The repository has hundreds of strict errors in OTHER files: they are expected, must be ignored and must not be fixed. Only this file counts. Full tsc output is in ${TSC_OUT}.`,
     "",
     "## Constraints",
     `- Banned: ${BANNED.map((b) => `\`${b}\``).join(", ")}.`,
     "- No runtime change: the transpiled JavaScript must stay identical. Use only type-level edits.",
     `- Edit only \`${t.file}\`, unless a type must move.`,
     "- Do not run git commit, git push or any network command.",
-    `- Run the reproduce command exactly as written, with no pipes, no \`grep\`, no \`2>&1\` and no \`;\`/\`&&\`: piped or chained shell commands are refused in this headless run. Redirect to a file instead: \`${t.reproduceCommand} > ${TSC_OUT}\`, then read ${TSC_OUT} with your file-reading tool. Do not edit or commit ${TSC_OUT}.`,
+    `- Run the check exactly as written: no pipes, no \`grep\`, no \`2>&1\`, no \`;\`/\`&&\` (piped or chained shell commands are refused in this headless run). If the check command itself is refused, run \`npx tsc --noEmit --strict -p tsconfig.json > ${TSC_OUT}\` and read ${TSC_OUT}, looking only at \`${t.file}\`.`,
+    `- Do not edit or commit ${CHECK_SCRIPT} or ${TSC_OUT}.`,
   ];
   if (t.sonarIssues && t.sonarIssues.length > 0) {
     lines.push("", "## SonarQube found these new issues on the previous attempt. Fix them too.");
@@ -58,12 +93,15 @@ export function tirionArgs(taskPath: string, worktree: string): string[] {
     "--prompt-permission-mode", "fail-on-ask",
     "--format", "result-json",
     "--timeout", "900",
+    "--no-memory-auto-save",
   ];
 }
 
 export interface FixerResult {
   /** `connection_lost` is Tirion's exit 75: the provider was unreachable and the same command is safe to rerun. */
   status: "ok" | "usage_limit" | "failed" | "connection_lost";
+  /** Tirion session id (sess_...), when the output names one. */
+  sessionId?: string | undefined;
   costUsd: number | undefined;
   /** ISO time the usage limit resets, when Tirion reported one. */
   resetAt: string | undefined;
@@ -73,7 +111,7 @@ export interface FixerResult {
 function findCost(v: unknown): number | undefined {
   if (v === null || typeof v !== "object") return undefined;
   for (const [k, val] of Object.entries(v)) {
-    if (typeof val === "number" && /cost/i.test(k)) return val;
+    if (typeof val === "number" && /cost|usd/i.test(k)) return val;
     const nested = findCost(val);
     if (nested !== undefined) return nested;
   }
@@ -102,6 +140,12 @@ export function failureDetail(code: number, body: Record<string, unknown>, stdou
 }
 
 export function parseTirionResult(code: number, stdout: string, stderr: string): FixerResult {
+  const r = parseCore(code, stdout, stderr);
+  const sessionId = /sess_[0-9a-f]+/.exec(`${stdout}\n${stderr}`)?.[0];
+  return sessionId ? { ...r, sessionId } : r;
+}
+
+function parseCore(code: number, stdout: string, stderr: string): FixerResult {
   let body: Record<string, unknown> = {};
   try {
     body = JSON.parse(stdout) as Record<string, unknown>;
