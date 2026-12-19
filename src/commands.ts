@@ -1,5 +1,5 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { TirionLauncher } from "./fixer.js";
 import type { Exec } from "./exec.js";
@@ -33,6 +33,10 @@ export class UsageError extends Error {}
 
 const PLACEHOLDER = /<.*>|^$/;
 
+function requireAbsolute(stateDir: string): void {
+  if (!isAbsolute(stateDir)) throw new UsageError(`state dir must be an absolute path, got ${stateDir}`);
+}
+
 export function requireSonarKey(key: string): void {
   if (PLACEHOLDER.test(key)) throw new UsageError("SonarQube project key for the fork is not set (--sonar-project or SONAR_FORK_PROJECT_KEY)");
 }
@@ -64,6 +68,7 @@ export interface InitForkResult {
 /** Opens a PR on the fork that adds the CI workflow, the ratchet check and sonar-project.properties. */
 export async function initFork(opts: CommonOpts, exec: Exec, log: RunLog, baselineTotal?: number): Promise<InitForkResult> {
   requireSonarKey(opts.sonarProjectKey);
+  requireAbsolute(opts.stateDir);
   const gh = new GhOps(exec);
   const git = new GitOps(exec);
   const fork = await checkedFork(gh, opts);
@@ -149,6 +154,7 @@ export interface RunDeps {
 /** harvest -> triage -> (per item) fix -> verify -> PR -> gate -> merge. */
 export async function runFork(opts: RunOpts, deps: RunDeps, log?: RunLog): Promise<RunReport> {
   requireSonarKey(opts.sonarProjectKey);
+  requireAbsolute(opts.stateDir);
   const exec = deps.exec;
   const gh = new GhOps(exec);
   const git = new GitOps(exec);

@@ -3,7 +3,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
 import { initFork, runFork, UsageError, type CommonOpts, type InitForkResult, type RunOpts, type RunReport } from "./commands.js";
-import { parseEnv } from "./config.js";
+import { join } from "node:path";
+import { parseEnv, PROJECT_ROOT, resolveStateDir } from "./config.js";
 import { realExec } from "./exec.js";
 import { RunLog, defaultLogPath } from "./log/runLog.js";
 
@@ -21,7 +22,8 @@ export interface CliDeps {
 }
 
 function defaultDeps(): CliDeps {
-  const fileEnv = existsSync(".env") ? parseEnv(readFileSync(".env", "utf8")) : {};
+  const envPath = join(PROJECT_ROOT, ".env");
+  const fileEnv = existsSync(envPath) ? parseEnv(readFileSync(envPath, "utf8")) : {};
   return {
     env: { ...fileEnv, ...process.env },
     initFork: (o) => initFork(o, realExec, new RunLog(defaultLogPath(new Date(), `${o.stateDir}/logs`))),
@@ -49,7 +51,7 @@ export function commonOpts(argv: string[], env: Record<string, string | undefine
   return {
     repo: values.repo,
     owner,
-    stateDir: values["state-dir"] ?? "runs/state",
+    stateDir: resolveStateDir(values["state-dir"]),
     sonarOrg: values["sonar-org"] ?? env["SONAR_ORG"] ?? "",
     sonarProjectKey: values["sonar-project"] ?? env["SONAR_FORK_PROJECT_KEY"] ?? "",
     maxItems,

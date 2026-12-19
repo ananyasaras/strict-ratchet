@@ -1,5 +1,5 @@
-import { existsSync, symlinkSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, lstatSync, rmSync, symlinkSync } from "node:fs";
+import { join, resolve, sep } from "node:path";
 import type { Exec } from "./exec.js";
 
 const IDENTITY = ["-c", "user.name=strict-ratchet", "-c", "user.email=noreply@example.invalid"];
@@ -8,6 +8,17 @@ const IDENTITY = ["-c", "user.name=strict-ratchet", "-c", "user.email=noreply@ex
 const NET = ["-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential"];
 
 export class GitError extends Error {}
+
+const isAbs = (p: string): boolean => resolve(p) === p || p.startsWith(sep);
+
+function lstatExists(p: string): boolean {
+  try {
+    lstatSync(p);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 /** Deterministic git. Each mutating call checks the world first. Never force-pushes. */
 export class GitOps {
@@ -33,17 +44,26 @@ export class GitOps {
     return (await this.git(dir, ["rev-parse", `origin/${base}`])).trim();
   }
 
-  /** Creates the item worktree on a fresh branch, or reuses it when it already exists. */
+  /**
+   * Creates the worktree on a fresh branch, or reuses the registered one. A leftover directory that git does not
+   * know is removed first. Paths must be absolute; the worktree must lie outside the clone's own directory.
+   */
   async ensureWorktree(repoDir: string, wtDir: string, branch: string, base: string): Promise<void> {
-    if (!existsSync(join(wtDir, ".git"))) {
-      const exists = (await this.exec("git", ["rev-parse", "--verify", `refs/heads/${branch}`], { cwd: repoDir })).code === 0;
-      const args = exists
-        ? ["worktree", "add", wtDir, branch]
-        : ["worktree", "add", "-b", branch, wtDir, `origin/${base}`];
-      await this.git(repoDir, args);
+    if (!isAbs(repoDir) || !isAbs(wtDir)) throw new GitError("worktree paths must be absolute");
+    const repo = resolve(repoDir);
+    const wt = resolve(wtDir);
+    if (wt === repo || repo.startsWith(wt + sep)) throw new GitError("refusing a worktree that contains the clone");
+    await this.git(repo, ["worktree", "prune"]);
+    const listed = await this.git(repo, ["worktree", "list", "--porcelain"]);
+    if (!listed.split("\n").includes(`worktree ${wt}`)) {
+      if (existsSync(wt)) rmSync(wt, { recursive: true, force: true });
+      const exists = (await this.exec("git", ["rev-parse", "--verify", `refs/heads/${branch}`], { cwd: repo })).code === 0;
+      const args = exists ? ["worktree", "add", wt, branch] : ["worktree", "add", "-b", branch, wt, `origin/${base}`];
+      await this.git(repo, args);
     }
-    const nm = join(wtDir, "node_modules");
-    if (!existsSync(nm) && existsSync(join(repoDir, "node_modules"))) symlinkSync(join(repoDir, "node_modules"), nm);
+    const nm = join(wt, "node_modules");
+    const target = join(repo, "node_modules");
+    if (!lstatExists(nm) && existsSync(target)) symlinkSync(target, nm);
   }
 
   /** Paths with uncommitted changes, ignoring files git already ignores. */

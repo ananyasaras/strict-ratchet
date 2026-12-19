@@ -1,7 +1,8 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
+import { PROJECT_ROOT, resolveStateDir } from "../src/config.js";
 import { createOmega } from "@future-agi/omega-core";
 import { describe, expect, it } from "vitest";
 import { initFork, render, requireSonarKey, runFork, UsageError, type RunOpts } from "../src/commands.js";
@@ -155,6 +156,45 @@ describe("commands", () => {
     await initFork(opts(stateDir), fake.exec, log, 5);
     const present = fakeExec(origin.url, { workflowPresent: true });
     expect((await initFork(opts(stateDir), present.exec, log)).skipped).toBe(true);
+  });
+
+  it("init-fork is idempotent from another cwd, over stale worktree dirs and branches", async () => {
+    const origin = makeOrigin();
+    const fake = fakeExec(origin.url);
+    const stateDir = mkdtempSync(join(tmpdir(), "cwd-"));
+    const log = new RunLog(join(stateDir, "l.jsonl"));
+    const other = mkdtempSync(join(tmpdir(), "elsewhere-"));
+    const before = process.cwd();
+    process.chdir(other);
+    try {
+      await initFork(opts(stateDir), fake.exec, log);
+      // Simulate a failed earlier run: worktree dir lost its registration, a leftover plain directory remains.
+      const clone = join(stateDir, "clones", "me__fork");
+      const wt = join(stateDir, "worktrees", "init-ci");
+      execFileSync("git", ["-C", clone, "worktree", "remove", "--force", wt]);
+      mkdirSync(wt, { recursive: true });
+      writeFileSync(join(wt, "junk"), "x");
+      const r = await initFork(opts(stateDir), fake.exec, log);
+      expect(r.skipped).toBe(false);
+      expect(existsSync(join(wt, "junk"))).toBe(false);
+      expect(existsSync(join(wt, ".github/workflows/ratchet-ci.yml"))).toBe(true);
+      expect(existsSync(join(other, "worktrees"))).toBe(false);
+    } finally {
+      process.chdir(before);
+    }
+  });
+
+  it("rejects a relative state dir and resolves state paths from the project root", async () => {
+    const origin = makeOrigin();
+    const fake = fakeExec(origin.url);
+    await expect(initFork(opts("runs/state"), fake.exec, new RunLog(join(tmpdir(), "x-l.jsonl")))).rejects.toThrow(/absolute/);
+    await expect(runFork(opts("runs/state"), { exec: fake.exec })).rejects.toThrow(/absolute/);
+    expect(resolveStateDir("runs/state", "/p")).toBe("/p/runs/state");
+    expect(isAbsolute(resolveStateDir())).toBe(true);
+    expect(resolveStateDir()).toBe(join(PROJECT_ROOT, "runs", "state"));
+    const g = new GitOps(fake.exec);
+    await expect(g.ensureWorktree("rel", "/abs", "b", "main")).rejects.toThrow(/absolute/);
+    await expect(g.ensureWorktree("/a/b", "/a", "b", "main")).rejects.toThrow(/contains the clone/);
   });
 
   it("refuses a non-fork or a foreign owner", async () => {

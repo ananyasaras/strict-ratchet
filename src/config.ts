@@ -1,4 +1,14 @@
 import { readFileSync, existsSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+/** The project root, from this file's location (src/ or dist/), never from process.cwd(). */
+export const PROJECT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+
+/** Resolves a state path to an absolute one, anchored at the project root. */
+export function resolveStateDir(p = "runs/state", root = PROJECT_ROOT): string {
+  return resolve(root, p);
+}
 
 export interface Config {
   githubOwner: string;

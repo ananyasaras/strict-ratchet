@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { COMMANDS, commonOpts, main, type CliDeps } from "../src/cli.js";
+import { resolveStateDir } from "../src/config.js";
 import type { RunOpts } from "../src/commands.js";
 
 const report = (kind?: "merged" | "parked") => ({
@@ -63,6 +64,6 @@ describe("cli", () => {
   });
   it("parses flags, with env fallbacks", () => {
     const o = commonOpts(["--repo", "me/f", "--sonar-project", "k2", "--state-dir", "s", "--wait"], {});
-    expect(o).toMatchObject({ repo: "me/f", owner: "me", sonarProjectKey: "k2", stateDir: "s", wait: true, maxItems: 1, sonarOrg: "" });
+    expect(o).toMatchObject({ repo: "me/f", owner: "me", sonarProjectKey: "k2", stateDir: resolveStateDir("s"), wait: true, maxItems: 1, sonarOrg: "" });
   });
 });
