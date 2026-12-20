@@ -7,6 +7,7 @@ import { realExec, type Exec, type ExecResult } from "./exec.js";
 import { TirionLauncher } from "./fixer.js";
 import { GhOps } from "./gh.js";
 import { GitOps } from "./git.js";
+import { resolveGit } from "./gitPath.js";
 import { fileId } from "./harvest/harvest.js";
 import { processItem, reconcileFork, type FlowDeps } from "./item/flow.js";
 import { Ledger } from "./ledger/ledger.js";
@@ -43,7 +44,7 @@ export function worldPaths(dir: string): World {
 }
 
 function git(cwd: string, ...args: string[]): ExecResult {
-  const r = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { cwd, encoding: "utf8" });
+  const r = spawnSync(resolveGit(), ["-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { cwd, encoding: "utf8" });
   return { code: r.status ?? 1, stdout: r.stdout, stderr: r.stderr };
 }
 
