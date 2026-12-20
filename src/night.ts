@@ -34,6 +34,19 @@ export interface NightSummary {
   skipped: string[];
 }
 
+const instant = (s: string): number => {
+  const t = Date.parse(s);
+  return Number.isNaN(t) ? Number.POSITIVE_INFINITY : t;
+};
+
+/** Chronological by parsed instant (offsets respected); unparseable strings sort last; ties fall back to a stable string order. */
+export const byInstant = (a: string, b: string): number => {
+  const x = instant(a);
+  const y = instant(b);
+  if (x === y) return a.localeCompare(b, "en");
+  return x < y ? -1 : 1;
+};
+
 export const DEFAULTS = { heartbeatMs: 10 * 60_000, harvestEveryMs: 60 * 60_000, maxItems: 3 };
 
 /**
@@ -91,7 +104,7 @@ export async function runNight(opts: NightOpts, deps: NightDeps, log: RunLog): P
           nextAt.set(f.repo, deps.now().getTime() + (sync === "synced" ? 0 : opts.harvestEveryMs));
         } else if (kinds.every((k) => k === "wait")) {
           states[f.repo] = "waiting_for_reset";
-          const until = rep.items.map((i) => i.outcome.waitUntil).filter((x): x is string => typeof x === "string").sort()[0];
+          const until = rep.items.map((i) => i.outcome.waitUntil).filter((x): x is string => typeof x === "string").sort(byInstant)[0];
           log.append("night.waiting_for_reset", { repo: f.repo, until: until ?? null, items: rep.items.length });
           nextAt.set(f.repo, deps.now().getTime() + opts.heartbeatMs);
         } else {

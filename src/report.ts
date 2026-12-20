@@ -67,7 +67,7 @@ function readLogs(dirs: string[], since: Date | undefined): LogEvent[] {
   const out: LogEvent[] = [];
   for (const dir of new Set(dirs)) {
     if (!existsSync(dir)) continue;
-    for (const f of readdirSync(dir).filter((n) => n.endsWith(".jsonl")).sort()) {
+    for (const f of readdirSync(dir).filter((n) => n.endsWith(".jsonl")).sort((a, b) => a.localeCompare(b, "en"))) {
       if (/^queue|^report/.test(f)) continue;
       for (const l of readFileSync(join(dir, f), "utf8").split("\n")) {
         if (l.trim() === "") continue;

@@ -8,7 +8,7 @@ import { GhOps } from "../src/gh.js";
 import { fileId } from "../src/harvest/harvest.js";
 import { Ledger } from "../src/ledger/ledger.js";
 import { RunLog } from "../src/log/runLog.js";
-import { DEFAULTS, nightWithReport, runNight, type NightDeps, type NightOpts } from "../src/night.js";
+import { byInstant, DEFAULTS, nightWithReport, runNight, type NightDeps, type NightOpts } from "../src/night.js";
 import { parseRepos, ReposError } from "../src/repos.js";
 import { collectReport, renderHtml, renderMarkdown, reportNow } from "../src/report.js";
 import { fakeExec, makeOrigin } from "./env.js";
@@ -79,6 +79,31 @@ describe("night loop", () => {
     expect(n).toBe(6);
     expect(sum.states[REPO]).toBe("waiting_for_reset");
     expect(events(log).filter((e) => e.event === "night.waiting_for_reset")[0]?.until).toBe("2026-12-21T01:00:00Z");
+  });
+  it("logs the earliest reset time when several items wait", async () => {
+    const k = clock();
+    const log = new RunLog(join(tmp(), "o.jsonl"), k.now);
+    const rep: RunReport = report(["wait", "wait", "wait"]);
+    const times = ["2026-12-21T05:00:00.000Z", "2026-12-21T01:30:00.000Z", "2026-12-20T23:59:59.000Z"];
+    rep.items.forEach((it, i) => { it.outcome.waitUntil = times[i]; });
+    await runNight({ ...base(tmp()), hours: 0.1, forks: [{ repo: REPO, sonarOrg: "o", sonarProject: "k" }] }, { now: k.now, sleep: k.sleep, runFork: async () => rep, syncFork: async () => "up_to_date" }, log);
+    expect(events(log).find((e) => e.event === "night.waiting_for_reset")?.until).toBe("2026-12-20T23:59:59.000Z");
+  });
+  it("picks the genuinely earliest reset across UTC offsets and ignores unparseable values", async () => {
+    const k = clock();
+    const log = new RunLog(join(tmp(), "z.jsonl"), k.now);
+    const rep: RunReport = report(["wait", "wait", "wait", "wait"]);
+    // 03:00+05:00 is 22:00Z the day before: earliest, though it sorts last as a string.
+    const times = ["2026-12-21T01:00:00Z", "2026-12-21T03:00:00+05:00", "not a date", "2026-12-21T00:30:00-02:00"];
+    rep.items.forEach((it, i) => { it.outcome.waitUntil = times[i]; });
+    await runNight({ ...base(tmp()), hours: 0.1, forks: [{ repo: REPO, sonarOrg: "o", sonarProject: "k" }] }, { now: k.now, sleep: k.sleep, runFork: async () => rep, syncFork: async () => "up_to_date" }, log);
+    expect(events(log).find((e) => e.event === "night.waiting_for_reset")?.until).toBe("2026-12-21T03:00:00+05:00");
+    expect(byInstant("x", "x")).toBe(0);
+    expect(byInstant("2026-12-21T01:00:00Z", "2026-12-21T01:00:00Z")).toBe(0);
+  });
+  it("timestamped log file names sort chronologically under the report's comparator", () => {
+    const names = ["2026-12-20T09-59-29-431Z.jsonl", "2026-12-19T10-04-16-044Z.jsonl", "2026-12-19T10-04-16-045Z.jsonl", "2026-12-19T09-59-59-999Z.jsonl"];
+    expect([...names].sort((a, b) => a.localeCompare(b, "en"))).toEqual(["2026-12-19T09-59-59-999Z.jsonl", "2026-12-19T10-04-16-044Z.jsonl", "2026-12-19T10-04-16-045Z.jsonl", "2026-12-20T09-59-29-431Z.jsonl"]);
   });
   it("re-harvests at once after a sync that brought commits, and survives errors and a failing sync", async () => {
     const k = clock();
