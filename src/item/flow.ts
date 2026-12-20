@@ -135,7 +135,7 @@ function saveJson(path: string, value: unknown): void {
 /** The repo's own lint command as its upstream workflows run it (never ours, never with --fix). */
 export function detectLint(worktree: string, scripts: Record<string, string> | undefined): string[] | undefined {
   const dir = join(worktree, ".github", "workflows");
-  const files = existsSync(dir) ? readdirSync(dir).filter((f) => /\.ya?ml$/.test(f) && f !== "ratchet-ci.yml").sort() : [];
+  const files = existsSync(dir) ? readdirSync(dir).filter((f) => /\.ya?ml$/.test(f) && f !== "ratchet-ci.yml").sort((a, b) => a.localeCompare(b, "en")) : [];
   for (const f of files) {
     for (const line of readFileSync(join(dir, f), "utf8").split("\n")) {
       const m = /^\s*(?:-\s*)?run:\s*(npx eslint\b.*|npm run lint\b.*)$/.exec(line);

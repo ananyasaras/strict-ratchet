@@ -139,7 +139,7 @@ export function harvestRepo(repo: string, repoPath: string): HarvestResult {
 
 /** Tests and integration fixtures rank after production sources. */
 export function isTestPath(file: string): boolean {
-  return /(^|\/)(__[a-z]+__|tests?|spec)\/|\.(test|spec)\.[cm]?[jt]sx?$/.test(file);
+  return /(?:(?:^|\/)(?:__[a-z]+__|tests?|spec)\/|\.(?:test|spec)\.[cm]?[jt]sx?$)/.test(file);
 }
 
 /** 0 = implicit-any only, 1 = TS2564-dominant, 2 = single error, 3 = the rest. */
