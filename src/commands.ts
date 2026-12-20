@@ -6,7 +6,7 @@ import type { Exec } from "./exec.js";
 import { GhOps, type RepoInfo } from "./gh.js";
 import { GitOps } from "./git.js";
 import { harvestRepo, isTestPath, type HarvestItem } from "./harvest/harvest.js";
-import { processItem, type FlowDeps, type ItemOutcome } from "./item/flow.js";
+import { processItem, reconcileFork, type FlowDeps, type ItemOutcome } from "./item/flow.js";
 import { Ledger } from "./ledger/ledger.js";
 import { RunLog, defaultLogPath } from "./log/runLog.js";
 import { RunRecorder } from "./omega/runRecorder.js";
@@ -157,16 +157,33 @@ export interface RunOpts extends CommonOpts {
 export interface RunReport {
   fork: string;
   items: { fileId: string; file: string; outcome: ItemOutcome }[];
+  /** Parked and human items by reason code. */
+  reasons: Record<string, number>;
+  reconciled?: { merged: string[]; checked: number };
+}
+
+export function reasonCounts(items: RunReport["items"]): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const i of items) {
+    const s = i.outcome.stop;
+    if (s && (s.kind === "parked" || s.kind === "human")) counts[s.code ?? "unknown"] = (counts[s.code ?? "unknown"] ?? 0) + 1;
+  }
+  return counts;
 }
 
 /** Items the triage marked `fix` that the ledger still has in a resumable state, in queue order. */
-export function selectItems(queue: ReturnType<typeof openQueue>, ledger: Ledger, repo: string): HarvestItem[] {
+export function selectItems(queue: ReturnType<typeof openQueue>, ledger: Ledger, repo: string, fresh: HarvestItem[] = []): HarvestItem[] {
+  const flags = new Map(fresh.map((i) => [i.fileId, i.implicitAny === true]));
   const resumable = new Set(["queued", "fixing", "waiting_for_reset"]);
   return queue
     .list({ state: "done" })
     .filter((q) => q.result?.["outcome"] === "fix")
     .map((q) => q.payload as unknown as HarvestItem)
-    .sort((a, b) => Number(isTestPath(a.file)) - Number(isTestPath(b.file)))
+    .sort(
+      (a, b) =>
+        Number(isTestPath(a.file)) - Number(isTestPath(b.file)) ||
+        Number(flags.get(b.fileId) ?? b.implicitAny === true) - Number(flags.get(a.fileId) ?? a.implicitAny === true),
+    )
     .filter((p) => p.repo === repo)
     .filter((p) => {
       const e = ledger.list().find((l) => l.repo === p.repo && l.file === p.file);
@@ -226,9 +243,10 @@ export async function runFork(opts: RunOpts, deps: RunDeps, log?: RunLog): Promi
     gateTimeoutMs: deps.gateTimeoutMs,
     pollMs: deps.pollMs,
   };
-  const report: RunReport = { fork: fork.nameWithOwner, items: [] };
+  const report: RunReport = { fork: fork.nameWithOwner, items: [], reasons: {} };
+  report.reconciled = await reconcileFork(flowDeps);
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
-  for (const item of selectItems(queue, ledger, fork.nameWithOwner).slice(0, opts.maxItems)) {
+  for (const item of selectItems(queue, ledger, fork.nameWithOwner, result.items).slice(0, opts.maxItems)) {
     let out = await processItem(item, flowDeps);
     if (out.stop?.kind === "wait" && opts.wait && out.waitUntil) {
       await sleep(Math.max(0, Date.parse(out.waitUntil) - (deps.now ?? (() => new Date()))().getTime()));
@@ -236,6 +254,7 @@ export async function runFork(opts: RunOpts, deps: RunDeps, log?: RunLog): Promi
     }
     report.items.push({ fileId: item.fileId, file: item.file, outcome: out });
   }
+  report.reasons = reasonCounts(report.items);
   ledger.close();
   return report;
 }

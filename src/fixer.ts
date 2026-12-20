@@ -111,6 +111,9 @@ export function writeTask(path: string, text: string): void {
   writeFileSync(path, text);
 }
 
+export const FIXER_MODEL = "claude-sonnet-5-5";
+export const FIXER_EFFORT = "medium";
+
 /** Exact headless launch. No --allow-network; Tirion never pushes. */
 export function tirionArgs(taskPath: string, worktree: string): string[] {
   return [
@@ -121,6 +124,9 @@ export function tirionArgs(taskPath: string, worktree: string): string[] {
     "--format", "result-json",
     "--timeout", "900",
     "--no-memory-auto-save",
+    // Pin the edit turn: without these the run picked a different model/effort than the config says.
+    "--build-base-model", FIXER_MODEL,
+    "--reasoning-effort", FIXER_EFFORT,
   ];
 }
 
@@ -129,6 +135,8 @@ export interface FixerResult {
   status: "ok" | "usage_limit" | "failed" | "connection_lost";
   /** Tirion session id (sess_...), when the output names one. */
   sessionId?: string | undefined;
+  /** Models the usage JSON says were requested/served, to confirm the pin. */
+  models?: string[] | undefined;
   costUsd: number | undefined;
   costMicros?: number | undefined;
   coveredUsd?: number | undefined;
@@ -230,7 +238,8 @@ export function failureDetail(code: number, body: Record<string, unknown>, stdou
 export function parseTirionResult(code: number, stdout: string, stderr: string): FixerResult {
   const r = { ...parseCore(code, stdout, stderr), ...parseCost(parseBody(stdout)["usage"]) };
   const sessionId = /sess_[0-9a-f]+/.exec(`${stdout}\n${stderr}`)?.[0];
-  return sessionId ? { ...r, sessionId } : r;
+  const models = [...new Set([...stdout.matchAll(/"(?:requested|served)_model":"([^"]+)"/g)].map((m) => m[1] as string))];
+  return { ...r, ...(sessionId ? { sessionId } : {}), ...(models.length > 0 ? { models } : {}) };
 }
 
 function parseBody(stdout: string): Record<string, unknown> {

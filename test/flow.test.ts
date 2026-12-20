@@ -5,6 +5,7 @@ import { isAbsolute, join } from "node:path";
 import { PROJECT_ROOT, resolveStateDir } from "../src/config.js";
 import { createOmega } from "@future-agi/omega-core";
 import { describe, expect, it } from "vitest";
+import { reconcileFork } from "../src/item/flow.js";
 import { initFork, requeueItem, RATCHET_SCRIPT, render, requireSonarKey, runFork, UsageError, type RunOpts } from "../src/commands.js";
 import { TirionLauncher } from "../src/fixer.js";
 import { GhOps } from "../src/gh.js";
@@ -20,8 +21,8 @@ import { fakeExec, fixAndReport, FIXED, forkInfo, makeOrigin, ok, SRC, type Fake
 const gateFetch = (status: string) => async () => ({ ok: true, status: 200, json: async () => ({ projectStatus: { status } }) });
 const item = { fileId: fileId("me/fork", "a.ts"), repo: "me/fork", file: "a.ts", strictErrors: 1 };
 
-async function setup(o: FakeOpts, gate: string, clock = { now: new Date("2026-12-19T12:00:00Z") }, pkg?: Record<string, unknown>) {
-  const origin = makeOrigin(pkg);
+async function setup(o: FakeOpts, gate: string, clock = { now: new Date("2026-12-19T12:00:00Z") }, pkg?: Record<string, unknown>, extra?: Record<string, string>) {
+  const origin = makeOrigin(pkg, extra);
   const fake = fakeExec(origin.url, o);
   const stateDir = mkdtempSync(join(tmpdir(), "flow-"));
   const git = new GitOps(fake.exec);
@@ -71,7 +72,7 @@ describe("per-item workflow", () => {
   it("retries once with Sonar issues, then parks on a second gate failure", async () => {
     const s = await setup({}, "ERROR");
     const out = await processItem(item, s.deps);
-    expect(out.stop).toMatchObject({ kind: "parked", reason: "gate failed twice" });
+    expect(out.stop).toMatchObject({ kind: "parked", reason: "gate failed twice", code: "gate_failed" });
     expect(out.costUsd).toBe(1);
     expect(s.state()).toBe("parked");
     expect(s.fake.state.tirionCalls).toBe(2);
@@ -125,6 +126,7 @@ describe("per-item workflow", () => {
     const out = await processItem(item, s.deps);
     expect(out.stop?.kind).toBe("parked");
     expect(out.stop?.reason).toContain("lint failed");
+    expect(out.stop?.code).toBe("strict_lint_conflict");
     expect(out.stop?.reason).toContain("no-unnecessary-type-assertion");
     expect(s.fake.state.created).toBe(false);
   });
@@ -132,8 +134,52 @@ describe("per-item workflow", () => {
   it("hands a red upstream check to a human instead of merging", async () => {
     const s = await setup({ upstream: "FAILURE" }, "OK");
     const out = await processItem(item, s.deps);
+    expect(out.stop?.code).toBe("ci_red");
     expect(out.stop).toMatchObject({ kind: "human", reason: expect.stringContaining("CI red") });
     expect(s.fake.state.merged).toBe(false);
+  });
+
+  it("tightens the baseline inside the fix PR by the errors removed", async () => {
+    const s = await setup({}, "OK", undefined, undefined, { ".github/ratchet-baseline.json": '{"total":5}\n' });
+    const out = await processItem(item, s.deps);
+    expect(out.stop?.kind).toBe("merged");
+    const b = execFileSync("git", ["-C", s.origin.bare, "show", `ratchet/${item.fileId}:.github/ratchet-baseline.json`]).toString();
+    expect(JSON.parse(b)).toEqual({ total: 4 });
+  });
+
+  /** An item whose PR exists, parked at `state`, with the verify result a finished item would carry. */
+  const withPr = async (o: FakeOpts, state: "pr_for_human" | "gate_pending" | "pr_open", gate = "OK", verifyOver = {}) => {
+    const s = await setup(o, gate);
+    const e = s.deps.ledger.list()[0];
+    if (!e) throw new Error("no entry");
+    for (const to of ["fixing", "patched", "pushed", "pr_open", ...(state === "pr_open" ? [] : [state])] as const) s.deps.ledger.transition(e.id, to);
+    mkdirSync(join(s.stateDir, "items"), { recursive: true });
+    const verify = { ok: true, emitIdentical: true, onlyTargetFile: true, lintOk: true, ...verifyOver };
+    writeFileSync(join(s.stateDir, "items", `${item.fileId}.json`), JSON.stringify({ ...item, attempt: 0, branch: "b", worktree: "w", costUsd: 0, prNumber: 7, verify }));
+    return s;
+  };
+
+  it("reconcile: a PR already merged on GitHub becomes merged, with no new merge call", async () => {
+    const s = await withPr({ prMerged: true }, "pr_for_human");
+    const r = await reconcileFork(s.deps);
+    expect(r.merged).toEqual([item.fileId]);
+    expect(s.state()).toBe("merged");
+  });
+
+  it("reconcile: an open PR with all checks green, identical emit and one file is merged", async () => {
+    const s = await withPr({}, "pr_for_human");
+    await reconcileFork(s.deps);
+    expect(s.state()).toBe("merged");
+    expect(s.fake.state.merged).toBe(true);
+  });
+
+  it("reconcile: leaves a PR alone when an upstream check is red, the emit changed or the gate fails", async () => {
+    for (const [o, gate, over] of [[{ upstream: "FAILURE" }, "OK", {}], [{}, "OK", { emitIdentical: false }], [{}, "ERROR", {}], [{}, "OK", { onlyTargetFile: false }]] as const) {
+      const s = await withPr(o, "pr_for_human", gate, over);
+      await reconcileFork(s.deps);
+      expect(s.state()).toBe("pr_for_human");
+      expect(s.fake.state.merged).toBe(false);
+    }
   });
 
   it("parks when the emit differs on the retry too", async () => {
@@ -145,6 +191,7 @@ describe("per-item workflow", () => {
     const out = await processItem(item, s.deps);
     expect(out.stop).toMatchObject({ kind: "parked" });
     expect(out.stop?.reason).toContain("transpiled JS differs");
+    expect(out.stop?.code).toBe("emit_changed");
     expect(s.fake.state.tirionCalls).toBe(2);
     expect(s.fake.state.created).toBe(false);
   });

@@ -10,6 +10,8 @@ export interface HarvestItem {
   file: string;
   /** Errors that appear only when `strict` is on. */
   strictErrors: number;
+  /** True when every strict-only error in the file is an implicit-any parameter (TS7006/TS7031). */
+  implicitAny?: boolean;
 }
 
 export interface HarvestResult {
@@ -117,8 +119,10 @@ export function harvestRepo(repo: string, repoPath: string): HarvestResult {
     const rel = relative(root, d.file?.fileName ?? "").split("\\").join("/");
     counts.set(rel, (counts.get(rel) ?? 0) + 1);
   }
+  const other = new Set<string>();
+  for (const d of only) if (d.code !== 7006 && d.code !== 7031) other.add(relative(root, d.file?.fileName ?? "").split("\\").join("/"));
   const items = [...counts.entries()]
-    .map(([file, strictErrors]) => ({ fileId: fileId(repo, file), repo, file, strictErrors }))
+    .map(([file, strictErrors]) => ({ fileId: fileId(repo, file), repo, file, strictErrors, implicitAny: !other.has(file) }))
     .sort((a, b) => a.strictErrors - b.strictErrors || a.file.localeCompare(b.file));
   return { repo, repoPath: root, emitDecoratorMetadata: parsed.options.emitDecoratorMetadata === true, items };
 }
@@ -128,9 +132,9 @@ export function isTestPath(file: string): boolean {
   return /(^|\/)(__[a-z]+__|tests?|spec)\/|\.(test|spec)\.[cm]?[jt]sx?$/.test(file);
 }
 
-/** Merges several harvests into one queue order: src before tests, then fewest errors, then repo, then path. */
+/** Merges several harvests into one queue order: src before tests, implicit-any-only files first, then fewest errors, then repo, then path. */
 export function mergeQueue(results: HarvestResult[]): HarvestItem[] {
   return results
     .flatMap((r) => r.items)
-    .sort((a, b) => Number(isTestPath(a.file)) - Number(isTestPath(b.file)) || a.strictErrors - b.strictErrors || a.repo.localeCompare(b.repo) || a.file.localeCompare(b.file));
+    .sort((a, b) => Number(isTestPath(a.file)) - Number(isTestPath(b.file)) || Number(b.implicitAny === true) - Number(a.implicitAny === true) || a.strictErrors - b.strictErrors || a.repo.localeCompare(b.repo) || a.file.localeCompare(b.file));
 }

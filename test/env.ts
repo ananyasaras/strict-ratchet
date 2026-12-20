@@ -12,7 +12,7 @@ export const SRC = "export function f(a) { return a; }\n";
 export const FIXED = "export function f(a: number) { return a; }\n";
 
 /** A local bare repo standing in for the fork. `url + ".git"` is the bare directory. */
-export function makeOrigin(pkg: Record<string, unknown> = { name: "x" }): { root: string; bare: string; url: string } {
+export function makeOrigin(pkg: Record<string, unknown> = { name: "x" }, extra: Record<string, string> = {}): { root: string; bare: string; url: string } {
   const root = mkdtempSync(join(tmpdir(), "env-"));
   const work = join(root, "work");
   mkdirSync(work);
@@ -20,6 +20,10 @@ export function makeOrigin(pkg: Record<string, unknown> = { name: "x" }): { root
   writeFileSync(join(work, "package.json"), JSON.stringify(pkg));
   writeFileSync(join(work, "tsconfig.json"), JSON.stringify({ compilerOptions: { target: "es2020", module: "commonjs", lib: ["es2020"], noEmit: true }, include: ["*.ts"] }));
   writeFileSync(join(work, "a.ts"), SRC);
+  for (const [p, c] of Object.entries(extra)) {
+    mkdirSync(join(work, p, ".."), { recursive: true });
+    writeFileSync(join(work, p), c);
+  }
   git(work, "add", "-A");
   git(work, "commit", "-q", "-m", "init");
   const bare = join(root, "origin.git");
@@ -41,11 +45,13 @@ export interface FakeOpts {
   /** Conclusion of an extra upstream check ("Build"). */
   upstream?: string;
   workflowPresent?: boolean;
+  /** The PR is already merged on GitHub. */
+  prMerged?: boolean;
 }
 
 /** Routes gh, npm and tirion to stubs; git runs for real against the local bare repo. */
 export function fakeExec(url: string, o: FakeOpts = {}) {
-  const state = { created: false, merged: false, tirionCalls: 0 };
+  const state = { created: false, merged: o.prMerged ?? false, tirionCalls: 0 };
   const pr = { number: 7, url: "https://example.invalid/pull/7", state: "OPEN" };
   const exec: Exec = async (cmd, args, opts) => {
     if (cmd === "npm") return ok();

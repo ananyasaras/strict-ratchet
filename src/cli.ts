@@ -85,6 +85,8 @@ export async function main(argv: string[], out: (line: string) => void = console
     if (cmd === "run") {
       const r = await deps.run(commonOpts(rest, deps.env));
       out(JSON.stringify(r, null, 2));
+      const counts = Object.entries(r.reasons ?? {}).map(([k, n]) => `${k}=${n}`);
+      if (counts.length > 0) out(`reasons: ${counts.join(" ")}`);
       return r.items.some((i) => i.outcome.stop?.kind === "merged") ? 0 : r.items.length === 0 ? 0 : 3;
     }
   } catch (e) {

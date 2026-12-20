@@ -1,3 +1,4 @@
+import { reasonCounts } from "../src/commands.js";
 import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { PROJECT_ROOT } from "../src/config.js";
 import { tmpdir } from "node:os";
@@ -168,7 +169,7 @@ describe("fixer", () => {
   });
   it("launches headless with the exact flags and never allows network", async () => {
     const args = tirionArgs("/t/task.md", "/w");
-    expect(args).toEqual(["-p", "@/t/task.md", "--cd", "/w", "--access", "workspace", "--prompt-permission-mode", "fail-on-ask", "--format", "result-json", "--timeout", "900", "--no-memory-auto-save"]);
+    expect(args).toEqual(["-p", "@/t/task.md", "--cd", "/w", "--access", "workspace", "--prompt-permission-mode", "fail-on-ask", "--format", "result-json", "--timeout", "900", "--no-memory-auto-save", "--build-base-model", "claude-sonnet-5-5", "--reasoning-effort", "medium"]);
     expect(args.join(" ")).not.toContain("allow-network");
     let seen: { cmd: string; args: string[]; cwd: string | undefined } | undefined;
     const exec: Exec = async (cmd, a, o) => {
@@ -205,6 +206,14 @@ describe("fixer task and retry", () => {
     expect(t).toContain("sh .ratchet-check.sh");
     expect(t).toContain("OTHER files: they are expected");
     expect(t).toContain("no pipes");
+  });
+  it("reports the models the usage JSON names, to confirm the pin", () => {
+    const out = JSON.stringify({ usage: { requests: [{ requested_model: "claude-sonnet-5-5", served_model: "claude-sonnet-5-5" }] } });
+    expect(parseTirionResult(0, out, "").models).toEqual(["claude-sonnet-5-5"]);
+  });
+  it("counts parked and human items by reason code", () => {
+    const o = (kind: "parked" | "human" | "merged", code?: "emit_changed" | "gate_failed") => ({ fileId: "x", file: "a", outcome: { state: undefined, stop: { kind, reason: "r", ...(code ? { code } : {}) }, costUsd: 0, prUrl: undefined, waitUntil: undefined } });
+    expect(reasonCounts([o("parked", "emit_changed"), o("human", "gate_failed"), o("parked", "emit_changed"), o("merged")])).toEqual({ emit_changed: 2, gate_failed: 1 });
   });
   it("extracts the session id and usage_usd cost", () => {
     const r = parseTirionResult(1, JSON.stringify({ outcome: { status: "failed" }, usage: { usage_usd: 0.42 } }), "tirion: session sess_ab12cd");

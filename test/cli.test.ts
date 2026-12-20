@@ -5,6 +5,7 @@ import type { RunOpts } from "../src/commands.js";
 
 const report = (kind?: "merged" | "parked") => ({
   fork: "me/fork",
+  reasons: (kind === "parked" ? { emit_changed: 1 } : {}) as Record<string, number>,
   items: kind ? [{ fileId: "x", file: "a.ts", outcome: { state: undefined, stop: { kind, reason: "r" }, costUsd: 0, prUrl: undefined, waitUntil: undefined } }] : [],
 });
 

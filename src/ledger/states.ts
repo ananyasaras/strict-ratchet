@@ -18,11 +18,11 @@ export const TRANSITIONS: Record<State, readonly State[]> = {
   fixing: ["patched", "parked", "waiting_for_reset"],
   patched: ["pushed", "parked"],
   pushed: ["pr_open", "parked"],
-  pr_open: ["gate_pending", "pr_for_human", "parked"],
+  pr_open: ["gate_pending", "pr_for_human", "parked", "merged"],
   gate_pending: ["merged", "pr_for_human", "parked", "fixing"],
   merged: [],
   pr_for_human: ["merged", "parked"],
-  parked: ["queued"],
+  parked: ["queued", "merged"],
   waiting_for_reset: ["queued", "fixing"],
 };
 

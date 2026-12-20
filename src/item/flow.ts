@@ -14,7 +14,7 @@ import { buildTask, CHECK_CMD, installCheck, writeTask, type TirionLauncher } fr
 import type { Exec } from "../exec.js";
 import type { GhOps, RepoInfo } from "../gh.js";
 import type { GitOps } from "../git.js";
-import { analyzeStrict, type HarvestItem } from "../harvest/harvest.js";
+import { analyzeStrict, fileId, type HarvestItem } from "../harvest/harvest.js";
 import type { Ledger } from "../ledger/ledger.js";
 import type { State } from "../ledger/states.js";
 import type { RunLog } from "../log/runLog.js";
@@ -25,9 +25,28 @@ import { snapshot, verify, type Snapshot, type VerifyResult } from "../verify.js
 
 export type StopKind = "wait" | "retry" | "parked" | "human" | "merged";
 
+/** Why an item ended parked or handed to a human. */
+export type ReasonCode =
+  | "banned_pattern"
+  | "strict_lint_conflict"
+  | "emit_changed"
+  | "gate_failed"
+  | "timeout"
+  | "ci_red"
+  | "fixer_failed"
+  | "verify_failed";
+
 export interface Stop {
   kind: StopKind;
   reason: string;
+  code?: ReasonCode;
+}
+
+export function verifyCode(v: VerifyResult): ReasonCode {
+  if (v.bannedHits.length > 0) return "banned_pattern";
+  if (!v.lintOk) return "strict_lint_conflict";
+  if (!v.emitIdentical) return "emit_changed";
+  return "verify_failed";
 }
 
 export interface ItemCtx {
@@ -142,6 +161,71 @@ export function detectCmds(worktree: string): { build: string[] | undefined; tes
   }
 }
 
+const BASELINE = ".github/ratchet-baseline.json";
+
+/**
+ * Lowers the fork's ratchet baseline by the strict errors this fix removed, inside the fix's own PR, so merging
+ * the PR tightens the ratchet. Computed from the base branch's file, so a re-run never subtracts twice.
+ */
+async function tightenBaseline(d: FlowDeps, ctx: ItemCtx, baseRef: string): Promise<boolean> {
+  const v = ctx.verify;
+  if (!v) return false;
+  try {
+    const cur = (JSON.parse(await d.git.show(ctx.worktree, baseRef, BASELINE)) as { total?: number }).total;
+    const delta = v.totalBefore - v.totalAfter;
+    if (typeof cur !== "number" || !Number.isInteger(cur) || delta <= 0) return false;
+    const next = Math.max(0, cur - delta);
+    writeFileSync(join(ctx.worktree, BASELINE), JSON.stringify({ total: next }) + "\n");
+    d.log.append("baseline.tightened", { fileId: ctx.fileId, from: cur, to: next });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Start-of-run reconciliation with GitHub. An item whose PR is already merged becomes `merged` (no new PR, no
+ * rework). An open PR is re-polled and merged when every check and the gate are green, the emit is identical and
+ * it touched only its file.
+ */
+export async function reconcileFork(d: FlowDeps): Promise<{ merged: string[]; checked: number }> {
+  const sleep = d.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const out = { merged: [] as string[], checked: 0 };
+  for (const e of d.ledger.list()) {
+    if (e.repo !== d.fork.nameWithOwner || !["pr_open", "gate_pending", "pr_for_human", "parked"].includes(e.state)) continue;
+    const id = fileId(e.repo, e.file);
+    const p = itemPath(d, id, "json");
+    if (!existsSync(p)) continue;
+    const ctx = JSON.parse(readFileSync(p, "utf8")) as ItemCtx;
+    if (ctx.prNumber === undefined) continue;
+    out.checked += 1;
+    const pr = ctx.prNumber;
+    const state = await d.gh.prState(d.fork.nameWithOwner, pr);
+    const finish = (how: string) => {
+      d.ledger.transition(e.id, "merged");
+      ctx.stop = { kind: "merged", reason: how };
+      saveJson(p, ctx);
+      d.log.append("reconcile.merged", { fileId: id, pr, how });
+      out.merged.push(id);
+    };
+    if (state === "MERGED") {
+      finish("already merged on GitHub");
+      continue;
+    }
+    if (state !== "OPEN" || e.state === "parked") continue;
+    const ci = await d.gh.ciState(d.fork.nameWithOwner, pr);
+    const gate = ci === "green" ? await d.sonar.waitForGate(pr, { timeoutMs: 0, intervalMs: 1, sleep }) : "NONE";
+    const v = ctx.verify;
+    const ok = ci === "green" && gate === "OK" && v !== undefined && v.emitIdentical && v.onlyTargetFile && v.lintOk !== false;
+    d.log.append("reconcile.poll", { fileId: id, pr, ci, gate, merge: ok });
+    if (ok) {
+      finish("merged on re-poll: all checks green");
+      await d.gh.merge(d.fork.nameWithOwner, pr);
+    }
+  }
+  return out;
+}
+
 /** Runs one item through prepare -> fix -> verify -> publish -> gate -> merge as an Omega checkpointed workflow. */
 export async function processItem(item: HarvestItem, d: FlowDeps): Promise<ItemOutcome> {
   const now = d.now ?? (() => new Date());
@@ -203,10 +287,10 @@ async function runWorkflow(item: HarvestItem, ctx: ItemCtx, d: FlowDeps, save: (
     d.ledger.transition(e.id, to);
     d.log.append("ledger.transition", { fileId: ctx.fileId, from: e.state, to });
   };
-  const halt = (kind: StopKind, reason: string, to: State) => {
+  const halt = (kind: StopKind, reason: string, to: State, code?: ReasonCode) => {
     move(to);
-    ctx.stop = { kind, reason };
-    d.log.append("item.stop", { fileId: ctx.fileId, kind, reason });
+    ctx.stop = code ? { kind, reason, code } : { kind, reason };
+    d.log.append("item.stop", { fileId: ctx.fileId, kind, reason, code: code ?? null });
     save();
   };
   const step = (name: string, run: () => Promise<void>) =>
@@ -261,7 +345,7 @@ async function runWorkflow(item: HarvestItem, ctx: ItemCtx, d: FlowDeps, save: (
       d.log.append("provider_wait", { fileId: ctx.fileId, resetAt: until, reported: false, reason: "connection lost (exit 75)" });
       halt("wait", `provider unreachable; retry after ${until}`, "waiting_for_reset");
     } else if (r.status === "failed") {
-      halt("parked", `fixer failed: ${r.detail}`, "parked");
+      halt("parked", `fixer failed: ${r.detail}`, "parked", /exit 143|timed? ?out/i.test(r.detail) ? "timeout" : "fixer_failed");
     }
   });
 
@@ -288,13 +372,16 @@ async function runWorkflow(item: HarvestItem, ctx: ItemCtx, d: FlowDeps, save: (
       ctx.emitDiff = v.emitDiff || undefined;
       ctx.lintOutput = v.lintOutput || undefined;
       halt("retry", `${v.reasons.join("; ")}; retrying once with the evidence`, "fixing");
-    } else if (!v.ok) halt("parked", `verify failed: ${v.reasons.join("; ")}${v.lintOutput ? `\n${v.lintOutput}` : ""}${v.emitDiff ? `\n${v.emitDiff}` : ""}`, "parked");
+    } else if (!v.ok) halt("parked", `verify failed: ${v.reasons.join("; ")}${v.lintOutput ? `\n${v.lintOutput}` : ""}${v.emitDiff ? `\n${v.emitDiff}` : ""}`, "parked", verifyCode(v));
     else move("patched");
   });
 
   const publish = step("publish", async () => {
     const msg = `Strict: make ${ctx.file} strict-clean (type-only)`;
-    await d.git.commitFile(ctx.worktree, ctx.file, msg);
+    const files = [ctx.file];
+    const tightened = await tightenBaseline(d, ctx, baseRef);
+    if (tightened) files.push(BASELINE);
+    await d.git.commitFile(ctx.worktree, files, msg);
     move("pushed");
     const pushed = await d.git.push(ctx.worktree, ctx.branch);
     d.log.append("git.push", { fileId: ctx.fileId, branch: ctx.branch, pushed });
@@ -321,12 +408,12 @@ async function runWorkflow(item: HarvestItem, ctx: ItemCtx, d: FlowDeps, save: (
         ctx.sonarIssues = await d.sonar.newIssues(pr);
         halt("retry", "gate failed; retrying once with new issues", "fixing");
       } else {
-        halt("parked", "gate failed twice", "parked");
+        halt("parked", "gate failed twice", "parked", "gate_failed");
       }
       return;
     }
     if (status !== "OK") {
-      halt("human", `no gate verdict (${status})`, "pr_for_human");
+      halt("human", `no gate verdict (${status})`, "pr_for_human", "timeout");
       return;
     }
     let ci = await d.gh.ciState(d.fork.nameWithOwner, pr);
@@ -338,7 +425,7 @@ async function runWorkflow(item: HarvestItem, ctx: ItemCtx, d: FlowDeps, save: (
     const decision = decideMerge({ gate: status, ci, emitIdentical: v.emitIdentical, onlyTargetFile: v.onlyTargetFile, risky: false });
     d.log.append("merge.decision", { fileId: ctx.fileId, merge: decision.merge, reasons: decision.reasons });
     if (!decision.merge) {
-      halt("human", decision.reasons.join("; "), "pr_for_human");
+      halt("human", decision.reasons.join("; "), "pr_for_human", ci !== "green" ? "ci_red" : decision.reasons.some((x) => x.startsWith("SonarQube")) ? "gate_failed" : !v.emitIdentical ? "emit_changed" : "verify_failed");
       return;
     }
     move("merged");

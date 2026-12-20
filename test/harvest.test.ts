@@ -1,3 +1,6 @@
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { fileId, harvestRepo, mergeQueue } from "../src/harvest/harvest.js";
 import { makeForks } from "./fixtures.js";
@@ -20,6 +23,18 @@ describe("harvest", () => {
     const mk = (file: string, strictErrors: number) => ({ fileId: file, repo: "r", file, strictErrors });
     const order = mergeQueue([{ repo: "r", repoPath: "/r", emitDecoratorMetadata: false, items: [mk("__integration__/a.test.ts", 1), mk("src/b.ts", 5), mk("src/a.test.ts", 1)] }]).map((i) => i.file);
     expect(order).toEqual(["src/b.ts", "__integration__/a.test.ts", "src/a.test.ts"]);
+  });
+
+  it("puts files whose errors are all implicit-any parameters first, and flags them", () => {
+    const mk = (file: string, strictErrors: number, implicitAny: boolean) => ({ fileId: file, repo: "r", file, strictErrors, implicitAny });
+    const order = mergeQueue([{ repo: "r", repoPath: "/r", emitDecoratorMetadata: false, items: [mk("src/a.ts", 1, false), mk("src/b.ts", 4, true), mk("src/c.ts", 2, true)] }]).map((i) => i.file);
+    expect(order).toEqual(["src/c.ts", "src/b.ts", "src/a.ts"]);
+    const dir = mkdtempSync(join(tmpdir(), "ia-"));
+    writeFileSync(join(dir, "tsconfig.json"), JSON.stringify({ compilerOptions: { target: "es2020", module: "commonjs", noEmit: true }, include: ["*.ts"] }));
+    writeFileSync(join(dir, "any.ts"), "export function f(a) { return a; }\n");
+    writeFileSync(join(dir, "null.ts"), "export const x: string = null as string | null;\n");
+    const byFile = Object.fromEntries(harvestRepo("r", dir).items.map((i) => [i.file, i.implicitAny]));
+    expect(byFile).toEqual({ "any.ts": true, "null.ts": false });
   });
 
   it("uses stable file ids", () => {
