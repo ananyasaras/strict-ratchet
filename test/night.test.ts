@@ -138,6 +138,7 @@ function seedState() {
   mkdirSync(join(stateDir, "items"), { recursive: true });
   mkdirSync(logs, { recursive: true });
   const l = new Ledger(join(stateDir, "ledger.sqlite"));
+  l.addBaseline(REPO, 10, "2026-01-01T00:00:00.000Z");
   const put = (file: string, to: string[], ctx?: object) => {
     const e = l.enqueue(REPO, file);
     for (const s of to) l.transition(e.id, s as "fixing");

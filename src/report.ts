@@ -16,7 +16,7 @@ export interface Row {
 
 export interface RepoRow {
   repo: string;
-  /** Strict-only errors when the repo was first harvested (largest recorded `before`), or null if no item ran. */
+  /** Strict-only total on the default branch from the ledger's recorded baseline (the night-start harvest), or null if none. */
   before: number | null;
   after: number | null;
   removed: number;
@@ -100,11 +100,16 @@ function readCtx(stateDir: string, repo: string, file: string): ItemCtx | undefi
 /** Every number comes from the ledger, the per-item records it points at, and the append-only run logs. */
 export function collectReport(input: ReportInput): ReportData {
   const ledgerPath = join(input.stateDir, "ledger.sqlite");
+  const mergedAt = new Map<number, string>();
+  let baselines: { repo: string; total: number; at: string }[] = [];
   const entries = (() => {
     if (!existsSync(ledgerPath)) return [];
     const l = new Ledger(ledgerPath);
     try {
-      return l.list();
+      baselines = l.baselines();
+      const all = l.list();
+      for (const e of all) if (e.state === "merged") mergedAt.set(e.id, l.history(e.id).filter((h) => h.to === "merged").at(-1)?.at ?? "");
+      return all;
     } finally {
       l.close();
     }
@@ -122,6 +127,13 @@ export function collectReport(input: ReportInput): ReportData {
   let coveredUsd = 0;
   let attempted = 0;
 
+  // "Before" is the harvested baseline of the repo's default branch: the first one in the report window, else the latest.
+  const baselineOf = (repo: string) => {
+    const mine = baselines.filter((b) => b.repo === repo);
+    const inWindow = input.since ? mine.filter((b) => Date.parse(b.at) >= (input.since as Date).getTime()) : mine;
+    return inWindow[0] ?? mine.at(-1);
+  };
+
   for (const e of entries) {
     const row =
       repos.get(e.repo) ?? { repo: e.repo, before: null, after: null, removed: 0, merged: 0, waitingForYou: 0, parked: 0, queued: 0, waitingForReset: 0 };
@@ -132,8 +144,6 @@ export function collectReport(input: ReportInput): ReportData {
       sessions += ctx.sessions?.length ?? 0;
       costUsd += ctx.costUsd ?? 0;
       coveredUsd += ctx.coveredUsd ?? 0;
-      const b = ctx.before?.total;
-      if (typeof b === "number") row.before = Math.max(row.before ?? 0, b);
     }
     const removed = ctx?.verify ? Math.max(0, ctx.verify.totalBefore - ctx.verify.totalAfter) : 0;
     const base: Row = {
@@ -148,7 +158,9 @@ export function collectReport(input: ReportInput): ReportData {
     if (e.state === "merged") {
       row.merged += 1;
       if (ctx?.verify?.emitIdentical === true) {
-        row.removed += removed;
+        const bl = baselineOf(e.repo);
+        // Only merges after the baseline was taken reduce it.
+        if (bl && (mergedAt.get(e.id) ?? "") >= bl.at) row.removed += removed;
         ratcheted.push(base);
       } else {
         mergedUnproven += 1;
@@ -165,6 +177,7 @@ export function collectReport(input: ReportInput): ReportData {
       row.queued += 1;
     }
   }
+  for (const r of repos.values()) r.before = baselineOf(r.repo)?.total ?? null;
   for (const r of repos.values()) r.after = r.before === null ? null : Math.max(0, r.before - r.removed);
 
   const rows = [...repos.values()].sort((a, b) => a.repo.localeCompare(b.repo, "en"));

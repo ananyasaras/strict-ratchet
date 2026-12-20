@@ -201,6 +201,28 @@ export interface RunDeps {
   pollMs?: number;
 }
 
+/** Harvests the fork's default branch and records its strict-only error total as the repo's baseline in the ledger. */
+export async function recordBaseline(opts: RunOpts, exec: Exec, log: RunLog): Promise<number> {
+  requireAbsolute(opts.stateDir);
+  const gh = new GhOps(exec);
+  const git = new GitOps(exec);
+  const fork = await checkedFork(gh, opts);
+  mkdirSync(opts.stateDir, { recursive: true });
+  const repoDir = join(opts.stateDir, "clones", fork.nameWithOwner.replace("/", "__"));
+  await git.ensureClone(`${fork.url}.git`, repoDir);
+  await git.fastForward(repoDir, fork.defaultBranch);
+  await ensureDeps(exec, repoDir);
+  const total = harvestRepo(fork.nameWithOwner, resolve(repoDir)).items.reduce((n, i) => n + i.strictErrors, 0);
+  const ledger = new Ledger(join(opts.stateDir, "ledger.sqlite"));
+  try {
+    ledger.addBaseline(fork.nameWithOwner, total);
+  } finally {
+    ledger.close();
+  }
+  log.append("night.baseline", { repo: fork.nameWithOwner, total });
+  return total;
+}
+
 /** A `running` run idle this long belongs to a dead worker. */
 const STALE_RUN_MS = 60_000;
 

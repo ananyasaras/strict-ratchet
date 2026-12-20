@@ -7,7 +7,7 @@ import { parseRepos, ReposError } from "./repos.js";
 import { reportNow } from "./report.js";
 import { GhOps } from "./gh.js";
 import { plugWorker, runPlugTest } from "./plugtest.js";
-import { initFork, requeueItem, runFork, UsageError, type CommonOpts, type InitForkResult, type RunOpts, type RunReport } from "./commands.js";
+import { initFork, recordBaseline, requeueItem, runFork, UsageError, type CommonOpts, type InitForkResult, type RunOpts, type RunReport } from "./commands.js";
 import { join } from "node:path";
 import { PathError, resolveConfigFile, resolveStateDirIn } from "./safePath.js";
 import { parseEnv, PROJECT_ROOT, resolveStateDir } from "./config.js";
@@ -44,6 +44,7 @@ function defaultDeps(): CliDeps {
         {
           runFork: (ro, l) => runFork(ro, { exec: realExec }, l),
           syncFork: (repo) => new GhOps(realExec).syncFork(repo),
+          baseline: (ro, l) => recordBaseline(ro, realExec, l),
           now: () => new Date(),
           sleep: (ms) => new Promise<void>((r) => setTimeout(r, ms)),
         },

@@ -19,6 +19,8 @@ export interface NightOpts {
 export interface NightDeps {
   runFork(opts: RunOpts, log: RunLog): Promise<RunReport>;
   syncFork(repo: string): Promise<SyncResult>;
+  /** Records the fork's baseline (strict-only total on its default branch) in the ledger. */
+  baseline?(opts: RunOpts, log: RunLog): Promise<number>;
   now(): Date;
   sleep(ms: number): Promise<void>;
 }
@@ -47,6 +49,10 @@ export const byInstant = (a: string, b: string): number => {
   return x < y ? -1 : 1;
 };
 
+function runOptsFor(f: ForkCfg, opts: NightOpts): RunOpts {
+  return { repo: f.repo, owner: f.repo.split("/")[0] ?? "", stateDir: opts.stateDir, sonarOrg: f.sonarOrg, sonarProjectKey: f.sonarProject, maxItems: opts.maxItems, wait: false };
+}
+
 export const DEFAULTS = { heartbeatMs: 10 * 60_000, harvestEveryMs: 60 * 60_000, maxItems: 3 };
 
 /**
@@ -72,6 +78,14 @@ export async function runNight(opts: NightOpts, deps: NightDeps, log: RunLog): P
       log.append("night.skip_fork", { repo: f.repo, reason: e instanceof Error ? e.message : String(e) });
     }
   }
+  for (const f of active) {
+    if (!deps.baseline) break;
+    try {
+      await deps.baseline(runOptsFor(f, opts), log);
+    } catch (e) {
+      log.append("night.error", { repo: f.repo, step: "baseline", error: e instanceof Error ? e.message : String(e) });
+    }
+  }
   log.append("night.start", { hours: opts.hours, until: new Date(end).toISOString(), forks: active.map((f) => f.repo), skipped });
 
   let cycles = 0;
@@ -81,15 +95,7 @@ export async function runNight(opts: NightOpts, deps: NightDeps, log: RunLog): P
       const t = deps.now().getTime();
       if (t >= end) break;
       if ((nextAt.get(f.repo) ?? 0) > t) continue;
-      const runOpts: RunOpts = {
-        repo: f.repo,
-        owner: f.repo.split("/")[0] ?? "",
-        stateDir: opts.stateDir,
-        sonarOrg: f.sonarOrg,
-        sonarProjectKey: f.sonarProject,
-        maxItems: opts.maxItems,
-        wait: false,
-      };
+      const runOpts = runOptsFor(f, opts);
       try {
         const rep = await deps.runFork(runOpts, log);
         const kinds = rep.items.map((i) => i.outcome.stop?.kind);

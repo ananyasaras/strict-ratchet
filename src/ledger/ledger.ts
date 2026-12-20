@@ -47,6 +47,12 @@ export class Ledger {
         to_state TEXT NOT NULL,
         at TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS baselines (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        repo TEXT NOT NULL,
+        total INTEGER NOT NULL,
+        at TEXT NOT NULL
+      );
     `);
   }
 
@@ -112,6 +118,19 @@ export class Ledger {
       throw e;
     }
     return this.get(id);
+  }
+
+  /** Records the strict-only error total of a repo's default branch, as harvested at `at` (default: now). */
+  addBaseline(repo: string, total: number, at: string = this.now().toISOString()): void {
+    this.db.prepare("INSERT INTO baselines (repo, total, at) VALUES (?, ?, ?)").run(repo, total, at);
+  }
+
+  /** A repo's recorded baselines, oldest first. */
+  baselines(repo?: string): { repo: string; total: number; at: string }[] {
+    const rows = (repo
+      ? this.db.prepare("SELECT repo, total, at FROM baselines WHERE repo = ? ORDER BY id").all(repo)
+      : this.db.prepare("SELECT repo, total, at FROM baselines ORDER BY id").all()) as unknown as { repo: string; total: number; at: string }[];
+    return rows;
   }
 
   history(id: number): LedgerEvent[] {
