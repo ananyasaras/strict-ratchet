@@ -37,6 +37,13 @@ describe("harvest", () => {
     expect(byFile).toEqual({ "any.ts": true, "null.ts": false });
   });
 
+  it("ranks implicit-any first, then TS2564-dominant, then single-error, then the rest", () => {
+    const mk = (file: string, strictErrors: number, implicitAny: boolean, dominantCode: number) => ({ fileId: file, repo: "r", file, strictErrors, implicitAny, dominantCode });
+    const items = [mk("src/rest.ts", 2, false, 2322), mk("src/one.ts", 1, false, 2322), mk("src/init.ts", 5, false, 2564), mk("src/ia.ts", 9, true, 7006)];
+    const order = mergeQueue([{ repo: "r", repoPath: "/r", emitDecoratorMetadata: false, items }]).map((i) => i.file);
+    expect(order).toEqual(["src/ia.ts", "src/init.ts", "src/one.ts", "src/rest.ts"]);
+  });
+
   it("uses stable file ids", () => {
     expect(fileId("fork-a", "a.ts")).toBe(fileId("fork-a", "a.ts"));
     expect(fileId("fork-a", "a.ts")).not.toBe(fileId("fork-b", "a.ts"));

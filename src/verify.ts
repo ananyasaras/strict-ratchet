@@ -10,24 +10,45 @@ export interface BannedHit {
   line: string;
 }
 
-const BANNED_RES: [string, RegExp][] = [
-  ["any", /\bany\b/],
-  ["non-null !", /[\w)\]]!(?!=)/],
-  ["as unknown as", /\bas\s+unknown\s+as\b/],
-  ["@ts-ignore", /@ts-ignore/],
-  ["@ts-expect-error", /@ts-expect-error/],
-];
-
-/** Scans only the added lines of a unified diff. Conservative: a hit in a string or comment still counts. */
-export function scanBanned(diff: string): BannedHit[] {
-  const hits: BannedHit[] = [];
+/** New-file line numbers (1-based) of the added lines in a unified diff. */
+export function addedLineNumbers(diff: string): Set<number> {
+  const out = new Set<number>();
+  let n = 0;
   for (const raw of diff.split("\n")) {
-    if (!raw.startsWith("+") || raw.startsWith("+++")) continue;
-    const line = raw.slice(1);
-    for (const [pattern, re] of BANNED_RES) {
-      if (re.test(line)) hits.push({ pattern, line: line.trim() });
+    const h = /^@@ -\d+(?:,\d+)? \+(\d+)/.exec(raw);
+    if (h) {
+      n = Number(h[1]);
+      continue;
     }
+    if (raw.startsWith("+++") || raw.startsWith("---") || n === 0) continue;
+    if (raw.startsWith("+")) out.add(n++);
+    else if (!raw.startsWith("-")) n++;
   }
+  return out;
+}
+
+/**
+ * Banned patterns on the ADDED lines, found on the parsed file: non-null expressions (`x!`, `x!.y`),
+ * `as unknown as`, `any`, and ts-ignore/ts-expect-error comments. Definite-assignment assertions on
+ * declarations (`name!: T`) are not non-null expressions and stay allowed.
+ */
+export function scanBanned(diff: string, source: string, fileName = "f.ts"): BannedHit[] {
+  const added = addedLineNumbers(diff);
+  const lines = source.split("\n");
+  const sf = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true, /\.tsx$/.test(fileName) ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+  const hits: BannedHit[] = [];
+  const hit = (pattern: string, pos: number) => {
+    const line = sf.getLineAndCharacterOfPosition(pos).line + 1;
+    if (added.has(line)) hits.push({ pattern, line: (lines[line - 1] ?? "").trim() });
+  };
+  const visit = (n: ts.Node): void => {
+    if (ts.isNonNullExpression(n)) hit("non-null !", n.getEnd() - 1);
+    else if (n.kind === ts.SyntaxKind.AnyKeyword) hit("any", n.getStart(sf));
+    else if (ts.isAsExpression(n) && ts.isAsExpression(n.expression) && n.expression.type.kind === ts.SyntaxKind.UnknownKeyword) hit("as unknown as", n.getStart(sf));
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  for (const m of source.matchAll(/@ts-(ignore|expect-error)/g)) hit(`@ts-${m[1]}`, m.index ?? 0);
   return hits;
 }
 
@@ -156,7 +177,7 @@ export async function verify(v: VerifyInput): Promise<VerifyResult> {
   const fileClean = (after.perFile[v.file] ?? 0) === 0;
   const elsewhere = (s: Snapshot) => s.total - (s.perFile[v.file] ?? 0);
   const elsewhereNotUp = elsewhere(after) <= elsewhere(v.before);
-  const bannedHits = scanBanned(v.diff);
+  const bannedHits = scanBanned(v.diff, readFileSync(join(v.worktree, v.file), "utf8"), v.file);
   const now = readFileSync(join(v.worktree, v.file), "utf8");
   const emitBefore = emit(v.originalSource, v.file, after.options);
   const emitAfter = emit(now, v.file, after.options);

@@ -302,9 +302,16 @@ describe("emit comparison and cost", () => {
 });
 
 describe("verify", () => {
-  it("flags every banned pattern in added lines only", () => {
-    const diff = ["--- a", "+++ b", "-const x: any = 1;", "+const y: any = 1;", "+const z = w!;", "+a as unknown as B", "+// @ts-ignore", "+// @ts-expect-error", "+if (a !== b) {}"].join("\n");
-    expect(scanBanned(diff).map((h) => h.pattern)).toEqual(["any", "non-null !", "as unknown as", "@ts-ignore", "@ts-expect-error"]);
+  it("flags every banned pattern on added lines only, by AST", () => {
+    const src = ["const y: any = 1;", "const z = w!;", "const q = r!.s;", "const a = b as unknown as B;", "// @ts-ignore", "// @ts-expect-error", "if (a !== b) {}", "const s = 'x!';", ""].join("\n");
+    const diff = ["--- a", "+++ b", "@@ -1,0 +1,9 @@", ...src.split("\n").slice(0, 8).map((l) => `+${l}`)].join("\n");
+    expect(scanBanned(diff, src).map((h) => h.pattern)).toEqual(["any", "non-null !", "non-null !", "as unknown as", "@ts-ignore", "@ts-expect-error"]);
+    expect(scanBanned("@@ -1,2 +1,2 @@\n const y: any = 1;\n+const z = 1;", "const y: any = 1;\nconst z = 1;\n")).toEqual([]);
+  });
+  it("allows definite-assignment assertions on property declarations", () => {
+    const src = "class A {\n  protected el!: HTMLDivElement;\n}\nlet v!: number;\n";
+    expect(scanBanned("@@ -1,0 +1,4 @@\n+class A {\n+  protected el!: HTMLDivElement;\n+}\n+let v!: number;", src)).toEqual([]);
+    expect(scanBanned("@@ -1,0 +1,1 @@\n+const x = el!.y;", "const x = el!.y;\n").map((h) => h.pattern)).toEqual(["non-null !"]);
   });
   it("compares emitted JS without source maps", () => {
     const o = { inlineSourceMap: true, module: 1, target: 2 };
@@ -335,7 +342,9 @@ describe("verify", () => {
     writeFileSync(join(dir, "a.ts"), FIXED);
     expect((await run({ buildCmd: ["node", "-e", "process.exit(1)"] })).reasons).toEqual(["build failed"]);
     expect((await run({ testCmd: ["node", "-e", "process.exit(1)"] })).reasons).toEqual(["tests failed"]);
-    expect((await run({ diff: "+let q: any" })).reasons).toEqual(["banned pattern: any"]);
+    writeFileSync(join(dir, "a.ts"), "export function f(a: number) { return a; }\nlet q: any;\n");
+    expect((await run({ diff: "@@ -1,0 +2,1 @@\n+let q: any;" })).reasons).toContain("banned pattern: any");
+    writeFileSync(join(dir, "a.ts"), FIXED);
     expect((await run({ changedFiles: ["a.ts", "b.ts"] })).onlyTargetFile).toBe(false);
     writeFileSync(join(dir, "b.ts"), "export const b = (x) => x;\n");
     expect((await run({})).reasons).toEqual(["strict errors rose elsewhere"]);

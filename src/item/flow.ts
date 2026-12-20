@@ -67,6 +67,8 @@ export interface ItemCtx {
   emitDiff?: string;
   /** Lint/typecheck output from a failed verify; sent to the single retry. */
   lintOutput?: string;
+  /** Offending added lines from a banned-pattern verdict; sent to the single retry. */
+  bannedLines?: string[];
   /** Tirion session ids of every fixer run, for tracing a parked item. */
   sessions?: string[];
   waitUntil?: string;
@@ -324,7 +326,7 @@ async function runWorkflow(item: HarvestItem, ctx: ItemCtx, d: FlowDeps, save: (
     const taskPath = join(d.stateDir, "tasks", `${ctx.fileId}.${ctx.attempt}.md`);
     writeTask(
       taskPath,
-      buildTask({ file: ctx.file, diags, reproduceCommand: CHECK_CMD, sonarIssues: ctx.sonarIssues, emitDiff: ctx.emitDiff, lintOutput: ctx.lintOutput }),
+      buildTask({ file: ctx.file, diags, reproduceCommand: CHECK_CMD, sonarIssues: ctx.sonarIssues, emitDiff: ctx.emitDiff, lintOutput: ctx.lintOutput, bannedLines: ctx.bannedLines }),
     );
     d.log.append("fixer.start", { fileId: ctx.fileId, attempt: ctx.attempt, errors: diags.length });
     const r = await d.tirion.run(taskPath, ctx.worktree);
@@ -333,7 +335,7 @@ async function runWorkflow(item: HarvestItem, ctx: ItemCtx, d: FlowDeps, save: (
     ctx.coveredUsd = (ctx.coveredUsd ?? 0) + (r.coveredUsd ?? 0);
     ctx.coveredMicros = (ctx.coveredMicros ?? 0) + (r.coveredMicros ?? 0);
     if (r.sessionId) ctx.sessions = [...(ctx.sessions ?? []), r.sessionId];
-    d.log.append("fixer.end", { fileId: ctx.fileId, status: r.status, costUsd: r.costUsd ?? null, costMicros: r.costMicros ?? null, coveredUsd: r.coveredUsd ?? null, coveredMicros: r.coveredMicros ?? null, sessionId: r.sessionId ?? null, totalCostUsd: ctx.costUsd, detail: r.detail });
+    d.log.append("fixer.end", { fileId: ctx.fileId, status: r.status, costUsd: r.costUsd ?? null, costMicros: r.costMicros ?? null, coveredUsd: r.coveredUsd ?? null, coveredMicros: r.coveredMicros ?? null, sessionId: r.sessionId ?? null, models: r.models ?? null, reasoningEffort: r.reasoningEffort ?? null, totalCostUsd: ctx.costUsd, detail: r.detail });
     if (r.status === "usage_limit") {
       const until = r.resetAt ?? new Date(now().getTime() + (d.defaultWaitMs ?? 5 * 3600_000)).toISOString();
       ctx.waitUntil = until;
@@ -367,10 +369,11 @@ async function runWorkflow(item: HarvestItem, ctx: ItemCtx, d: FlowDeps, save: (
     ctx.verify = v;
     d.log.append("verify.result", { fileId: ctx.fileId, ok: v.ok, reasons: v.reasons, totalBefore: v.totalBefore, totalAfter: v.totalAfter, lintOk: v.lintOk, assertions: v.assertions });
     // Emit changes and the repo's own lint are fixable verdicts, once: the retry shows Tirion the evidence.
-    const fixable = v.reasons.length > 0 && v.reasons.every((r) => r === "transpiled JS differs" || r === "lint failed");
+    const fixable = v.reasons.length > 0 && v.reasons.every((r) => r === "transpiled JS differs" || r === "lint failed" || r.startsWith("banned pattern"));
     if (!v.ok && fixable && ctx.attempt === 0) {
       ctx.emitDiff = v.emitDiff || undefined;
       ctx.lintOutput = v.lintOutput || undefined;
+      ctx.bannedLines = v.bannedHits.length > 0 ? v.bannedHits.map((h) => `${h.pattern}: ${h.line}`) : undefined;
       halt("retry", `${v.reasons.join("; ")}; retrying once with the evidence`, "fixing");
     } else if (!v.ok) halt("parked", `verify failed: ${v.reasons.join("; ")}${v.lintOutput ? `\n${v.lintOutput}` : ""}${v.emitDiff ? `\n${v.emitDiff}` : ""}`, "parked", verifyCode(v));
     else move("patched");

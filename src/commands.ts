@@ -5,7 +5,7 @@ import { TirionLauncher } from "./fixer.js";
 import type { Exec } from "./exec.js";
 import { GhOps, type RepoInfo } from "./gh.js";
 import { GitOps } from "./git.js";
-import { harvestRepo, isTestPath, type HarvestItem } from "./harvest/harvest.js";
+import { harvestRepo, isTestPath, itemRank, type HarvestItem } from "./harvest/harvest.js";
 import { processItem, reconcileFork, type FlowDeps, type ItemOutcome } from "./item/flow.js";
 import { Ledger } from "./ledger/ledger.js";
 import { RunLog, defaultLogPath } from "./log/runLog.js";
@@ -173,7 +173,6 @@ export function reasonCounts(items: RunReport["items"]): Record<string, number> 
 
 /** Items the triage marked `fix` that the ledger still has in a resumable state, in queue order. */
 export function selectItems(queue: ReturnType<typeof openQueue>, ledger: Ledger, repo: string, fresh: HarvestItem[] = []): HarvestItem[] {
-  const flags = new Map(fresh.map((i) => [i.fileId, i.implicitAny === true]));
   const resumable = new Set(["queued", "fixing", "waiting_for_reset"]);
   return queue
     .list({ state: "done" })
@@ -182,7 +181,7 @@ export function selectItems(queue: ReturnType<typeof openQueue>, ledger: Ledger,
     .sort(
       (a, b) =>
         Number(isTestPath(a.file)) - Number(isTestPath(b.file)) ||
-        Number(flags.get(b.fileId) ?? b.implicitAny === true) - Number(flags.get(a.fileId) ?? a.implicitAny === true),
+        itemRank(fresh.find((f) => f.fileId === a.fileId) ?? a) - itemRank(fresh.find((f) => f.fileId === b.fileId) ?? b),
     )
     .filter((p) => p.repo === repo)
     .filter((p) => {

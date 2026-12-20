@@ -51,6 +51,8 @@ export interface TaskInput {
   emitDiff?: string;
   /** Output of the repo's own lint/typecheck when the previous attempt failed it. */
   lintOutput?: string;
+  /** Offending added lines (pattern: line) from a banned-pattern verdict. */
+  bannedLines?: string[];
 }
 
 export function buildTask(t: TaskInput): string {
@@ -81,6 +83,14 @@ export function buildTask(t: TaskInput): string {
   if (t.sonarIssues && t.sonarIssues.length > 0) {
     lines.push("", "## SonarQube found these new issues on the previous attempt. Fix them too.");
     for (const i of t.sonarIssues) lines.push(`- ${i.file}:${i.line ?? "?"} [${i.rule}] ${i.message}`);
+  }
+  if (t.bannedLines && t.bannedLines.length > 0) {
+    lines.push(
+      "",
+      "## Your previous change used a banned pattern",
+      ...t.bannedLines.map((l) => `- ${l}`),
+      "Use a type guard, an early return or a default value instead of non-null `!`. For a TS2564 uninitialized property, add an initializer or use `name!: T` or `| undefined`. Never use `any`, `as unknown as`, `@ts-ignore` or `@ts-expect-error`.",
+    );
   }
   if (t.lintOutput) {
     lines.push(
@@ -137,6 +147,7 @@ export interface FixerResult {
   sessionId?: string | undefined;
   /** Models the usage JSON says were requested/served, to confirm the pin. */
   models?: string[] | undefined;
+  reasoningEffort?: string[] | undefined;
   costUsd: number | undefined;
   costMicros?: number | undefined;
   coveredUsd?: number | undefined;
@@ -239,7 +250,8 @@ export function parseTirionResult(code: number, stdout: string, stderr: string):
   const r = { ...parseCore(code, stdout, stderr), ...parseCost(parseBody(stdout)["usage"]) };
   const sessionId = /sess_[0-9a-f]+/.exec(`${stdout}\n${stderr}`)?.[0];
   const models = [...new Set([...stdout.matchAll(/"(?:requested|served)_model":"([^"]+)"/g)].map((m) => m[1] as string))];
-  return { ...r, ...(sessionId ? { sessionId } : {}), ...(models.length > 0 ? { models } : {}) };
+  const efforts = [...new Set([...stdout.matchAll(/"reasoning_effort":"([^"]+)"/g)].map((m) => m[1] as string))];
+  return { ...r, ...(efforts.length > 0 ? { reasoningEffort: efforts } : {}), ...(sessionId ? { sessionId } : {}), ...(models.length > 0 ? { models } : {}) };
 }
 
 function parseBody(stdout: string): Record<string, unknown> {

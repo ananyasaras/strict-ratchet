@@ -12,6 +12,8 @@ export interface HarvestItem {
   strictErrors: number;
   /** True when every strict-only error in the file is an implicit-any parameter (TS7006/TS7031). */
   implicitAny?: boolean;
+  /** Most frequent strict-only error code in the file. */
+  dominantCode?: number;
 }
 
 export interface HarvestResult {
@@ -121,8 +123,16 @@ export function harvestRepo(repo: string, repoPath: string): HarvestResult {
   }
   const other = new Set<string>();
   for (const d of only) if (d.code !== 7006 && d.code !== 7031) other.add(relative(root, d.file?.fileName ?? "").split("\\").join("/"));
+  const codes = new Map<string, Map<number, number>>();
+  for (const d of only) {
+    const rel = relative(root, d.file?.fileName ?? "").split("\\").join("/");
+    const m = codes.get(rel) ?? new Map<number, number>();
+    m.set(d.code, (m.get(d.code) ?? 0) + 1);
+    codes.set(rel, m);
+  }
+  const dominant = (file: string): number | undefined => [...(codes.get(file) ?? [])].sort((a, b) => b[1] - a[1] || a[0] - b[0])[0]?.[0];
   const items = [...counts.entries()]
-    .map(([file, strictErrors]) => ({ fileId: fileId(repo, file), repo, file, strictErrors, implicitAny: !other.has(file) }))
+    .map(([file, strictErrors]) => ({ fileId: fileId(repo, file), repo, file, strictErrors, implicitAny: !other.has(file), ...(dominant(file) !== undefined ? { dominantCode: dominant(file) as number } : {}) }))
     .sort((a, b) => a.strictErrors - b.strictErrors || a.file.localeCompare(b.file));
   return { repo, repoPath: root, emitDecoratorMetadata: parsed.options.emitDecoratorMetadata === true, items };
 }
@@ -132,9 +142,16 @@ export function isTestPath(file: string): boolean {
   return /(^|\/)(__[a-z]+__|tests?|spec)\/|\.(test|spec)\.[cm]?[jt]sx?$/.test(file);
 }
 
+/** 0 = implicit-any only, 1 = TS2564-dominant, 2 = single error, 3 = the rest. */
+export function itemRank(i: Pick<HarvestItem, "implicitAny" | "dominantCode" | "strictErrors">): number {
+  if (i.implicitAny === true) return 0;
+  if (i.dominantCode === 2564) return 1;
+  return i.strictErrors === 1 ? 2 : 3;
+}
+
 /** Merges several harvests into one queue order: src before tests, implicit-any-only files first, then fewest errors, then repo, then path. */
 export function mergeQueue(results: HarvestResult[]): HarvestItem[] {
   return results
     .flatMap((r) => r.items)
-    .sort((a, b) => Number(isTestPath(a.file)) - Number(isTestPath(b.file)) || Number(b.implicitAny === true) - Number(a.implicitAny === true) || a.strictErrors - b.strictErrors || a.repo.localeCompare(b.repo) || a.file.localeCompare(b.file));
+    .sort((a, b) => Number(isTestPath(a.file)) - Number(isTestPath(b.file)) || itemRank(a) - itemRank(b) || a.strictErrors - b.strictErrors || a.repo.localeCompare(b.repo) || a.file.localeCompare(b.file));
 }

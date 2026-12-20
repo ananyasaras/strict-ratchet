@@ -182,6 +182,24 @@ describe("per-item workflow", () => {
     }
   });
 
+  it("retries once on a banned pattern with the offending line, then parks on a second hit", async () => {
+    const bang = (cwd: string) => {
+      writeFileSync(join(cwd, "a.ts"), "export function f(a: number) { const x = [a][0]!; return x; }\n");
+      return ok(JSON.stringify({ outcome: { status: "ok" } }));
+    };
+    const s = await setup({ tirion: (cwd, call) => (call === 1 ? bang(cwd) : (writeFileSync(join(cwd, "a.ts"), FIXED), ok(JSON.stringify({ outcome: { status: "ok" } })))) }, "OK");
+    const out = await processItem(item, s.deps);
+    expect(out.stop?.kind).toBe("merged");
+    const task = readFileSync(join(s.stateDir, "tasks", `${item.fileId}.1.md`), "utf8");
+    expect(task).toContain("non-null !: ");
+    expect(task).toContain("[a][0]!");
+    expect(task).toContain("type guard, an early return or a default value");
+    const s2 = await setup({ tirion: (cwd) => bang(cwd) }, "OK");
+    const o2 = await processItem(item, s2.deps);
+    expect(o2.stop).toMatchObject({ kind: "parked", code: "banned_pattern" });
+    expect(s2.fake.state.tirionCalls).toBe(2);
+  });
+
   it("parks when the emit differs on the retry too", async () => {
     const runtime = (cwd: string) => {
       writeFileSync(join(cwd, "a.ts"), "export function f(a: number) { return a + 1; }\n");
