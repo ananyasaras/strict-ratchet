@@ -30,7 +30,13 @@ const call = async (argv: string[], d: CliDeps = deps()) => {
 };
 
 describe("cli", () => {
-  it.each(["harvest", "night", "plug-test", "report"] as const)("%s is still a stub", async (cmd) => {
+  it("plug-test runs the kill gate and fails when a point fails", async () => {
+    const d = { ...deps(), plugTest: async (n: number) => ({ ok: n === 5, lines: [`plug-test: ${n} runs`] }) };
+    expect(await call(["plug-test"], d)).toEqual({ code: 0, lines: ["plug-test: 5 runs"] });
+    expect((await call(["plug-test", "--runs", "2"], d)).code).toBe(1);
+    expect((await call(["plug-test", "--runs", "x"], d)).code).toBe(2);
+  });
+  it.each(["harvest", "night", "report"] as const)("%s is still a stub", async (cmd) => {
     expect(COMMANDS).toContain(cmd);
     expect(await call([cmd])).toEqual({ code: 0, lines: [`${cmd}: not implemented`] });
   });

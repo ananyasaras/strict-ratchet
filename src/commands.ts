@@ -159,7 +159,7 @@ export interface RunReport {
   items: { fileId: string; file: string; outcome: ItemOutcome }[];
   /** Parked and human items by reason code. */
   reasons: Record<string, number>;
-  reconciled?: { merged: string[]; checked: number };
+  reconciled?: { merged: string[]; checked: number; alreadyRecorded: number };
 }
 
 export function reasonCounts(items: RunReport["items"]): Record<string, number> {
@@ -200,6 +200,9 @@ export interface RunDeps {
   gateTimeoutMs?: number;
   pollMs?: number;
 }
+
+/** A `running` run idle this long belongs to a dead worker. */
+const STALE_RUN_MS = 60_000;
 
 /** harvest -> triage -> (per item) fix -> verify -> PR -> gate -> merge. */
 export async function runFork(opts: RunOpts, deps: RunDeps, log?: RunLog): Promise<RunReport> {
@@ -242,6 +245,9 @@ export async function runFork(opts: RunOpts, deps: RunDeps, log?: RunLog): Promi
     gateTimeoutMs: deps.gateTimeoutMs,
     pollMs: deps.pollMs,
   };
+  // Stale-run recovery first (a killed worker leaves `running` records), then reconcile with GitHub.
+  const recovered = await recorder.recoverStale(STALE_RUN_MS);
+  if (recovered.length > 0) runLog.append("run.recovered", { fileIds: recovered });
   const report: RunReport = { fork: fork.nameWithOwner, items: [], reasons: {} };
   report.reconciled = await reconcileFork(flowDeps);
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));

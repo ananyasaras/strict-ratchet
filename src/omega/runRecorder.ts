@@ -16,15 +16,33 @@ const ITEM_AGENT = agent({
  */
 export class RunRecorder {
   private readonly controller: DurableRunController;
+  private readonly workerId = `ratchet-${process.pid}`;
 
   constructor(runtime: OmegaRuntime, store: DurableRunStore = new InMemoryDurableRunStore()) {
     this.controller = new DurableRunController({ runtime, store });
   }
 
   async begin(fileId: string, attempt: number): Promise<string> {
-    const rec = await this.controller.submit(ITEM_AGENT, { input: `item ${fileId} attempt ${attempt}` });
-    await this.controller.claim(rec.id);
+    const rec = await this.controller.submit(ITEM_AGENT, { input: `item ${fileId} attempt ${attempt}` }, { metadata: { fileId, attempt } });
+    await this.controller.claim(rec.id, { workerId: this.workerId, metadata: { fileId } });
     return rec.id;
+  }
+
+  /**
+   * Stale-run recovery for the queue: a run still `running` (or left `queued`) by a worker that died is taken back
+   * (the controller re-queues a `running` run idle for `staleAfterMs`), recorded as failed, and its item resumes from
+   * its own checkpoint and journal. Returns the file ids of the runs recovered.
+   */
+  async recoverStale(staleAfterMs: number): Promise<string[]> {
+    const fileIds: string[] = [];
+    for (let guard = 0; guard < 1000; guard++) {
+      const rec = await this.controller.claimNext({ recoverStaleAfterMs: staleAfterMs, workerId: this.workerId });
+      if (!rec) break;
+      const id = rec.metadata?.["fileId"];
+      fileIds.push(typeof id === "string" ? id : rec.id);
+      await this.controller.fail(rec.id, "worker died; the item resumes from its checkpoint");
+    }
+    return fileIds;
   }
 
   async finish(id: string, outcome: "done" | "failed" | "waiting", detail: string): Promise<void> {

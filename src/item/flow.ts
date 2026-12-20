@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { dirname, join } from "node:path";
 import {
   AgentWorkflowRunner,
+  FileOmegaDurableTaskJournalStore,
   createOmega,
   defineWorkflow,
   inputStep,
@@ -69,6 +70,8 @@ export interface ItemCtx {
   lintOutput?: string;
   /** Offending added lines from a banned-pattern verdict; sent to the single retry. */
   bannedLines?: string[];
+  /** Patch commit per fixer attempt: a recorded commit means Tirion is not run again for that attempt. */
+  fixCommits?: Record<string, string>;
   /** Tirion session ids of every fixer run, for tracing a parked item. */
   sessions?: string[];
   waitUntil?: string;
@@ -190,20 +193,27 @@ async function tightenBaseline(d: FlowDeps, ctx: ItemCtx, baseRef: string): Prom
  * rework). An open PR is re-polled and merged when every check and the gate are green, the emit is identical and
  * it touched only its file.
  */
-export async function reconcileFork(d: FlowDeps): Promise<{ merged: string[]; checked: number }> {
+export async function reconcileFork(d: FlowDeps): Promise<{ merged: string[]; checked: number; alreadyRecorded: number }> {
   const sleep = d.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
-  const out = { merged: [] as string[], checked: 0 };
+  const out = { merged: [] as string[], checked: 0, alreadyRecorded: d.ledger.list("merged").filter((l) => l.repo === d.fork.nameWithOwner).length };
   for (const e of d.ledger.list()) {
-    if (e.repo !== d.fork.nameWithOwner || !["pr_open", "gate_pending", "pr_for_human", "parked"].includes(e.state)) continue;
+    if (e.repo !== d.fork.nameWithOwner || !["pushed", "pr_open", "gate_pending", "pr_for_human", "parked"].includes(e.state)) continue;
     const id = fileId(e.repo, e.file);
     const p = itemPath(d, id, "json");
     if (!existsSync(p)) continue;
     const ctx = JSON.parse(readFileSync(p, "utf8")) as ItemCtx;
-    if (ctx.prNumber === undefined) continue;
+    if (ctx.prNumber === undefined) {
+      // A kill between "PR created" and the save leaves no number: find the PR by our own branch.
+      const found = await d.gh.findPr(d.fork.nameWithOwner, ctx.branch);
+      if (!found) continue;
+      ctx.prNumber = found.number;
+      ctx.prUrl = found.url;
+    }
     out.checked += 1;
     const pr = ctx.prNumber;
     const state = await d.gh.prState(d.fork.nameWithOwner, pr);
     const finish = (how: string) => {
+      if (e.state === "pushed") d.ledger.transition(e.id, "pr_open");
       d.ledger.transition(e.id, "merged");
       ctx.stop = { kind: "merged", reason: how };
       saveJson(p, ctx);
@@ -214,18 +224,23 @@ export async function reconcileFork(d: FlowDeps): Promise<{ merged: string[]; ch
       finish("already merged on GitHub");
       continue;
     }
-    if (state !== "OPEN" || e.state === "parked") continue;
+    if (state !== "OPEN" || e.state === "parked" || e.state === "pushed") continue;
     const ci = await d.gh.ciState(d.fork.nameWithOwner, pr);
     const gate = ci === "green" ? await d.sonar.waitForGate(pr, { timeoutMs: 0, intervalMs: 1, sleep }) : "NONE";
     const v = ctx.verify;
     const ok = ci === "green" && gate === "OK" && v !== undefined && v.emitIdentical && v.onlyTargetFile && v.lintOk !== false;
     d.log.append("reconcile.poll", { fileId: id, pr, ci, gate, merge: ok });
     if (ok) {
-      finish("merged on re-poll: all checks green");
       await d.gh.merge(d.fork.nameWithOwner, pr);
+      finish("merged on re-poll: all checks green");
     }
   }
   return out;
+}
+
+function clearCheckpoint(d: FlowDeps, id: string): void {
+  rmSync(itemPath(d, id, "cp.json"), { force: true });
+  rmSync(itemPath(d, id, "journal.jsonl"), { force: true });
 }
 
 /** Runs one item through prepare -> fix -> verify -> publish -> gate -> merge as an Omega checkpointed workflow. */
@@ -245,7 +260,7 @@ export async function processItem(item: HarvestItem, d: FlowDeps): Promise<ItemO
     try {
       await runWorkflow(item, ctx, d, save);
       // A finished workflow (even one that stopped on purpose) is never resumed; only a thrown failure is.
-      rmSync(itemPath(d, ctx.fileId, "cp.json"), { force: true });
+      clearCheckpoint(d, ctx.fileId);
     } catch (e) {
       await d.recorder?.finish(runId ?? "", "failed", String(e));
       d.log.append("flow.error", { fileId: ctx.fileId, error: String(e) });
@@ -256,7 +271,7 @@ export async function processItem(item: HarvestItem, d: FlowDeps): Promise<ItemO
     if (stop?.kind === "retry" && ctx.attempt === 0) {
       ctx.attempt = 1;
       ctx.stop = undefined;
-      rmSync(itemPath(d, ctx.fileId, "cp.json"), { force: true });
+      clearCheckpoint(d, ctx.fileId);
       save();
       continue;
     }
@@ -295,11 +310,21 @@ async function runWorkflow(item: HarvestItem, ctx: ItemCtx, d: FlowDeps, save: (
     d.log.append("item.stop", { fileId: ctx.fileId, kind, reason, code: code ?? null });
     save();
   };
+  const RANK: State[] = ["queued", "fixing", "patched", "pushed", "pr_open", "gate_pending", "merged"];
+  /** Forward-only move of the happy path: a re-run after a kill finds the state already reached and skips it. */
+  const advance = (to: State) => {
+    const e = entryOf();
+    const have = RANK.indexOf(e.state);
+    if (have !== -1 && have >= RANK.indexOf(to)) return;
+    move(to);
+  };
   const step = (name: string, run: () => Promise<void>) =>
     tool({
       name,
       description: `Item step ${name}`,
       inputSchema: { type: "object", additionalProperties: true },
+      // Every step checks the world first, so the journal may run it again after a kill.
+      annotations: { idempotent: true },
       execute: async () => {
         if (!ctx.stop) {
           d.log.append("step.start", { fileId: ctx.fileId, step: name, attempt: ctx.attempt });
@@ -321,6 +346,18 @@ async function runWorkflow(item: HarvestItem, ctx: ItemCtx, d: FlowDeps, save: (
   });
 
   const fix = step("fix", async () => {
+    if (ctx.fixCommits?.[ctx.attempt]) {
+      d.log.append("fix.skip", { fileId: ctx.fileId, attempt: ctx.attempt, reason: "patch commit recorded", sha: ctx.fixCommits[ctx.attempt] });
+      return;
+    }
+    if (ctx.attempt === 0) {
+      const head = await d.git.headSha(ctx.worktree);
+      if (head !== (await d.git.defaultBranchTip(d.repoDir, base))) {
+        ctx.fixCommits = { ...ctx.fixCommits, 0: head };
+        d.log.append("fix.skip", { fileId: ctx.fileId, attempt: 0, reason: "patch commit already on the branch", sha: head });
+        return;
+      }
+    }
     const diags = analyzeStrict(ctx.worktree).diags.filter((x) => x.file === ctx.file);
     await installCheck(d.exec, ctx.worktree, ctx.file);
     const taskPath = join(d.stateDir, "tasks", `${ctx.fileId}.${ctx.attempt}.md`);
@@ -348,6 +385,12 @@ async function runWorkflow(item: HarvestItem, ctx: ItemCtx, d: FlowDeps, save: (
       halt("wait", `provider unreachable; retry after ${until}`, "waiting_for_reset");
     } else if (r.status === "failed") {
       halt("parked", `fixer failed: ${r.detail}`, "parked", /exit 143|timed? ?out/i.test(r.detail) ? "timeout" : "fixer_failed");
+    } else {
+      // Commit the patch at once: from here a restart adopts it instead of paying for Tirion again.
+      await d.git.commitFile(ctx.worktree, ctx.file, `Strict: patch ${ctx.file} (attempt ${ctx.attempt})`);
+      ctx.fixCommits = { ...ctx.fixCommits, [ctx.attempt]: await d.git.headSha(ctx.worktree) };
+      save();
+      d.log.append("fix.committed", { fileId: ctx.fileId, attempt: ctx.attempt, sha: ctx.fixCommits[ctx.attempt] });
     }
   });
 
@@ -376,7 +419,7 @@ async function runWorkflow(item: HarvestItem, ctx: ItemCtx, d: FlowDeps, save: (
       ctx.bannedLines = v.bannedHits.length > 0 ? v.bannedHits.map((h) => `${h.pattern}: ${h.line}`) : undefined;
       halt("retry", `${v.reasons.join("; ")}; retrying once with the evidence`, "fixing");
     } else if (!v.ok) halt("parked", `verify failed: ${v.reasons.join("; ")}${v.lintOutput ? `\n${v.lintOutput}` : ""}${v.emitDiff ? `\n${v.emitDiff}` : ""}`, "parked", verifyCode(v));
-    else move("patched");
+    else advance("patched");
   });
 
   const publish = step("publish", async () => {
@@ -385,10 +428,10 @@ async function runWorkflow(item: HarvestItem, ctx: ItemCtx, d: FlowDeps, save: (
     const tightened = await tightenBaseline(d, ctx, baseRef);
     if (tightened) files.push(BASELINE);
     await d.git.commitFile(ctx.worktree, files, msg);
-    move("pushed");
+    advance("pushed");
     const pushed = await d.git.push(ctx.worktree, ctx.branch);
     d.log.append("git.push", { fileId: ctx.fileId, branch: ctx.branch, pushed });
-    move("pr_open");
+    advance("pr_open");
     const { pr, created } = await d.gh.ensurePr(
       d.fork.nameWithOwner,
       ctx.branch,
@@ -399,11 +442,17 @@ async function runWorkflow(item: HarvestItem, ctx: ItemCtx, d: FlowDeps, save: (
     ctx.prNumber = pr.number;
     ctx.prUrl = pr.url;
     d.log.append("pr.ready", { fileId: ctx.fileId, pr: pr.number, url: pr.url, created });
-    move("gate_pending");
+    advance("gate_pending");
   });
 
   const gate = step("gate", async () => {
     const pr = ctx.prNumber as number;
+    if ((await d.gh.prState(d.fork.nameWithOwner, pr)) === "MERGED") {
+      advance("merged");
+      ctx.stop = { kind: "merged", reason: "already merged on GitHub" };
+      d.log.append("pr.merged", { fileId: ctx.fileId, pr, merged: false, already: true });
+      return;
+    }
     const status = await d.sonar.waitForGate(pr, { timeoutMs: d.gateTimeoutMs ?? 900_000, intervalMs: d.pollMs ?? 20_000, sleep });
     d.log.append("sonar.gate", { fileId: ctx.fileId, pr, status, attempt: ctx.attempt });
     if (status === "ERROR") {
@@ -431,7 +480,7 @@ async function runWorkflow(item: HarvestItem, ctx: ItemCtx, d: FlowDeps, save: (
       halt("human", decision.reasons.join("; "), "pr_for_human", ci !== "green" ? "ci_red" : decision.reasons.some((x) => x.startsWith("SonarQube")) ? "gate_failed" : !v.emitIdentical ? "emit_changed" : "verify_failed");
       return;
     }
-    move("merged");
+    advance("merged");
     const merged = await d.gh.merge(d.fork.nameWithOwner, pr);
     d.log.append("pr.merged", { fileId: ctx.fileId, pr, merged });
     ctx.stop = { kind: "merged", reason: "merged on green gate" };
@@ -447,6 +496,8 @@ async function runWorkflow(item: HarvestItem, ctx: ItemCtx, d: FlowDeps, save: (
   const runner = new AgentWorkflowRunner({
     runtime: app.runtime,
     onCheckpoint: (cp) => saveJson(cpPath, cp),
+    // Durable tool journal: a killed run replays finished steps and re-runs only the interrupted one.
+    journal: { store: new FileOmegaDurableTaskJournalStore(itemPath(d, ctx.fileId, "journal.jsonl")), runId: `item-${ctx.fileId}` },
   });
   const input = { input: { fileId: ctx.fileId, attempt: ctx.attempt } };
   if (existsSync(cpPath)) {

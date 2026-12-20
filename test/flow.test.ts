@@ -200,6 +200,66 @@ describe("per-item workflow", () => {
     expect(s2.fake.state.tirionCalls).toBe(2);
   });
 
+  it("resumes after a kill: no second Tirion call, no second PR, merged once", async () => {
+    const warnings: string[] = [];
+    const onWarn = (w: Error & { code?: string }) => warnings.push(w.code ?? "");
+    process.on("warning", onWarn);
+    const s = await setup({}, "OK");
+    let boom = true;
+    const inner = s.deps.exec;
+    s.deps.exec = async (cmd, args, o) => {
+      if (boom && cmd === "gh" && args[0] === "pr" && args[1] === "create") {
+        boom = false;
+        await inner(cmd, args, o);
+        throw new Error("killed after the PR was created");
+      }
+      return inner(cmd, args, o);
+    };
+    s.deps.gh = new GhOps(s.deps.exec);
+    await expect(processItem(item, s.deps)).rejects.toThrow(/killed/);
+    expect(s.state()).toBe("pr_open");
+    const out = await processItem(item, s.deps);
+    process.off("warning", onWarn);
+    expect(out.stop?.kind).toBe("merged");
+    expect(s.fake.state.tirionCalls).toBe(1);
+    expect(warnings).not.toContain("OMEGA_WORKFLOW_TOOL_JOURNAL_ABSENT");
+    const log = readFileSync(s.deps.log.path, "utf8");
+    expect(log).toContain("fix.committed");
+    expect(log).toContain("workflow.resume");
+  });
+
+  it("adopts a patch commit already on the branch instead of calling Tirion", async () => {
+    const s = await setup({}, "OK");
+    await s.deps.git.ensureWorktree(s.deps.repoDir, join(s.stateDir, "worktrees", item.fileId), `ratchet/${item.fileId}`, "main");
+    const wt = join(s.stateDir, "worktrees", item.fileId);
+    writeFileSync(join(wt, "a.ts"), FIXED);
+    await s.deps.git.commitFile(wt, "a.ts", "patch");
+    const out = await processItem(item, s.deps);
+    expect(out.stop?.kind).toBe("merged");
+    expect(s.fake.state.tirionCalls).toBe(0);
+    expect(readFileSync(s.deps.log.path, "utf8")).toContain("patch commit already on the branch");
+  });
+
+  it("records merged when the PR was already merged by hand before the gate", async () => {
+    const s = await setup({ prMerged: true }, "OK");
+    const out = await processItem(item, s.deps);
+    expect(out.stop).toMatchObject({ kind: "merged", reason: "already merged on GitHub" });
+    expect(s.state()).toBe("merged");
+  });
+
+  it("reconcile finds a PR with no saved number by its branch", async () => {
+    const s = await withPr({ prMerged: true, prExists: true }, "pr_for_human");
+    const p = join(s.stateDir, "items", `${item.fileId}.json`);
+    const c = JSON.parse(readFileSync(p, "utf8")) as Record<string, unknown>;
+    delete c["prNumber"];
+    writeFileSync(p, JSON.stringify(c));
+    const r = await reconcileFork(s.deps);
+    expect(r).toMatchObject({ merged: [item.fileId], checked: 1 });
+    expect(s.state()).toBe("merged");
+    const again = await reconcileFork(s.deps);
+    expect(again).toMatchObject({ checked: 0, alreadyRecorded: 1 });
+  });
+
   it("parks when the emit differs on the retry too", async () => {
     const runtime = (cwd: string) => {
       writeFileSync(join(cwd, "a.ts"), "export function f(a: number) { return a + 1; }\n");

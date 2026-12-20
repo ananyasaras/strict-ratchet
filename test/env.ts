@@ -47,11 +47,13 @@ export interface FakeOpts {
   workflowPresent?: boolean;
   /** The PR is already merged on GitHub. */
   prMerged?: boolean;
+  /** The PR already exists for our branch. */
+  prExists?: boolean;
 }
 
 /** Routes gh, npm and tirion to stubs; git runs for real against the local bare repo. */
 export function fakeExec(url: string, o: FakeOpts = {}) {
-  const state = { created: false, merged: o.prMerged ?? false, tirionCalls: 0 };
+  const state = { created: o.prExists ?? false, merged: o.prMerged ?? false, tirionCalls: 0 };
   const pr = { number: 7, url: "https://example.invalid/pull/7", state: "OPEN" };
   const exec: Exec = async (cmd, args, opts) => {
     if (cmd === "npm") return ok();

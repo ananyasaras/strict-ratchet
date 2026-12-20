@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 import { existsSync, readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { plugWorker, runPlugTest } from "./plugtest.js";
 import { initFork, requeueItem, runFork, UsageError, type CommonOpts, type InitForkResult, type RunOpts, type RunReport } from "./commands.js";
 import { join } from "node:path";
 import { parseEnv, PROJECT_ROOT, resolveStateDir } from "./config.js";
@@ -18,6 +19,7 @@ function isCommand(value: string | undefined): value is Command {
 export interface CliDeps {
   initFork(opts: CommonOpts): Promise<InitForkResult>;
   run(opts: RunOpts): Promise<RunReport>;
+  plugTest?(runs: number): Promise<{ ok: boolean; lines: string[] }>;
   requeue?(fileId: string, stateDir: string): Promise<{ file: string; removedWorktree: boolean }>;
   env: Record<string, string | undefined>;
 }
@@ -32,6 +34,16 @@ function defaultDeps(): CliDeps {
     requeue: (id, stateDir) => requeueItem({ fileId: id, stateDir }, realExec, new RunLog(defaultLogPath(new Date(), `${stateDir}/logs`))),
   };
 }
+
+/* v8 ignore start */
+async function realPlugTest(runs: number): Promise<{ ok: boolean; lines: string[] }> {
+  const lines: string[] = [];
+  const res = await runPlugTest(runs, fileURLToPath(import.meta.url), (l) => lines.push(l));
+  const pass = res.filter((r) => r.ok).length;
+  lines.push(`plug-test: ${pass}/${res.length} kill points passed`);
+  return { ok: pass === res.length && res.length >= Math.min(runs, 5), lines };
+}
+/* v8 ignore stop */
 
 export function commonOpts(argv: string[], env: Record<string, string | undefined>): RunOpts {
   const { values } = parseArgs({
@@ -73,6 +85,18 @@ export async function main(argv: string[], out: (line: string) => void = console
       const r = await deps.initFork(commonOpts(rest, deps.env));
       out(r.skipped ? "init-fork: workflow already present, nothing to do" : `init-fork: PR ${r.prUrl ?? ""}`);
       return 0;
+    }
+    if (cmd === "plug-test") {
+      const { values } = parseArgs({ args: rest, options: { worker: { type: "string" }, runs: { type: "string" } } });
+      if (values.worker) {
+        await plugWorker(values.worker);
+        return 0;
+      }
+      const runs = Number(values.runs ?? "5");
+      if (!Number.isInteger(runs) || runs < 1) throw new UsageError("--runs must be a positive integer");
+      const r = await (deps.plugTest ?? realPlugTest)(runs);
+      for (const l of r.lines) out(l);
+      return r.ok ? 0 : 1;
     }
     if (cmd === "requeue") {
       const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { "state-dir": { type: "string" } } });
