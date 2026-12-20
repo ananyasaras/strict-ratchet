@@ -173,7 +173,7 @@ export function reasonCounts(items: RunReport["items"]): Record<string, number> 
 
 /** Items the triage marked `fix` that the ledger still has in a resumable state, in queue order. */
 export function selectItems(queue: ReturnType<typeof openQueue>, ledger: Ledger, repo: string, fresh: HarvestItem[] = []): HarvestItem[] {
-  const resumable = new Set(["queued", "fixing", "waiting_for_reset"]);
+  const resumable = new Set(["queued", "fixing", "waiting_for_reset", "gate_pending"]);
   return queue
     .list({ state: "done" })
     .filter((q) => q.result?.["outcome"] === "fix")

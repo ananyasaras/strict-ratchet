@@ -32,6 +32,7 @@ export type ReasonCode =
   | "strict_lint_conflict"
   | "emit_changed"
   | "gate_failed"
+  | "gate_timeout"
   | "timeout"
   | "ci_red"
   | "fixer_failed"
@@ -78,6 +79,7 @@ export interface ItemCtx {
   fixerProvider?: string;
   fixerModel?: string;
   waitUntil?: string;
+  gateWaitStartedAt?: string;
   sonarIssues?: SonarIssue[];
   verify?: VerifyResult;
   prNumber?: number;
@@ -115,6 +117,8 @@ export interface ItemOutcome {
 }
 
 const itemPath = (d: FlowDeps, id: string, ext: string) => join(d.stateDir, "items", `${id}.${ext}`);
+export const GATE_MAX_WAIT_MS = 30 * 60_000;
+const GATE_POLL_WINDOW_MS = 5 * 60_000;
 
 export function loadCtx(d: FlowDeps, item: HarvestItem): ItemCtx {
   const p = itemPath(d, item.fileId, "json");
@@ -330,6 +334,7 @@ async function runWorkflow(item: HarvestItem, ctx: ItemCtx, d: FlowDeps, save: (
       annotations: { idempotent: true },
       execute: async () => {
         if (!ctx.stop) {
+          if (entryOf().state === "gate_pending" && name !== "gate") return { ok: true };
           d.log.append("step.start", { fileId: ctx.fileId, step: name, attempt: ctx.attempt });
           await run();
           save();
@@ -463,9 +468,15 @@ async function runWorkflow(item: HarvestItem, ctx: ItemCtx, d: FlowDeps, save: (
       d.log.append("pr.merged", { fileId: ctx.fileId, pr, merged: false, already: true });
       return;
     }
-    const status = await d.sonar.waitForGate(pr, { timeoutMs: d.gateTimeoutMs ?? 900_000, intervalMs: d.pollMs ?? 20_000, sleep });
-    d.log.append("sonar.gate", { fileId: ctx.fileId, pr, status, attempt: ctx.attempt });
+    const storedGateStart = ctx.gateWaitStartedAt ? Date.parse(ctx.gateWaitStartedAt) : Number.NaN;
+    const gateStart = Number.isFinite(storedGateStart) ? storedGateStart : now().getTime();
+    ctx.gateWaitStartedAt = new Date(gateStart).toISOString();
+    const remaining = Math.max(0, GATE_MAX_WAIT_MS - Math.max(0, now().getTime() - gateStart));
+    const status = await d.sonar.waitForGate(pr, { timeoutMs: Math.min(d.gateTimeoutMs ?? GATE_POLL_WINDOW_MS, remaining), intervalMs: d.pollMs ?? 20_000, sleep });
+    d.log.append("sonar.gate", { fileId: ctx.fileId, pr, status, attempt: ctx.attempt, gateElapsedMs: Math.max(0, now().getTime() - gateStart) });
     if (status === "ERROR") {
+      ctx.gateWaitStartedAt = undefined;
+      ctx.waitUntil = undefined;
       if (ctx.attempt === 0) {
         ctx.sonarIssues = await d.sonar.newIssues(pr);
         halt("retry", "gate failed; retrying once with new issues", "fixing");
@@ -474,8 +485,23 @@ async function runWorkflow(item: HarvestItem, ctx: ItemCtx, d: FlowDeps, save: (
       }
       return;
     }
-    if (status !== "OK") {
-      halt("human", `no gate verdict (${status})`, "pr_for_human", "timeout");
+    if (status === "NONE") {
+      const elapsed = Math.max(0, now().getTime() - gateStart);
+      if (elapsed >= GATE_MAX_WAIT_MS) {
+        ctx.gateWaitStartedAt = undefined;
+        ctx.waitUntil = undefined;
+        halt("human", "Sonar gate did not return a verdict within 30 minutes", "pr_for_human", "gate_timeout");
+      } else {
+        const nextPoll = new Date(now().getTime() + Math.min(d.pollMs ?? 20_000, GATE_MAX_WAIT_MS - elapsed)).toISOString();
+        ctx.waitUntil = nextPoll;
+        halt("wait", `Sonar gate pending; retry after ${nextPoll}`, "gate_pending", "gate_timeout");
+      }
+      return;
+    }
+    ctx.gateWaitStartedAt = undefined;
+    ctx.waitUntil = undefined;
+    if (status === "WARN") {
+      halt("human", "Sonar gate returned WARN", "pr_for_human", "gate_failed");
       return;
     }
     let ci = await d.gh.ciState(d.fork.nameWithOwner, pr);

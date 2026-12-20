@@ -8,7 +8,7 @@ import { GhOps } from "../src/gh.js";
 import { fileId } from "../src/harvest/harvest.js";
 import { Ledger } from "../src/ledger/ledger.js";
 import { RunLog } from "../src/log/runLog.js";
-import { byInstant, DEFAULTS, nightWithReport, runNight, type NightDeps, type NightOpts } from "../src/night.js";
+import { byInstant, DEFAULTS, HEARTBEAT_INTERVAL_MS, nightWithReport, runNight, type NightDeps, type NightOpts } from "../src/night.js";
 import { parseRepos, ReposError } from "../src/repos.js";
 import { collectReport, renderHtml, renderMarkdown, reportNow } from "../src/report.js";
 import { fakeExec, makeOrigin } from "./env.js";
@@ -53,8 +53,11 @@ describe("night loop", () => {
     const log = new RunLog(join(tmp(), "n.jsonl"), k.now);
     const calls: string[] = [];
     const seq = [report(["merged"]), report(["parked"]), report([])];
+    let tick: (() => void) | undefined;
     const deps: NightDeps = {
-      now: k.now, sleep: k.sleep,
+      now: k.now,
+      sleep: async (ms) => { k.c.t += ms; for (let minute = 0; minute < ms; minute += 60_000) tick?.(); },
+      startHeartbeat: (cb, intervalMs) => { expect(intervalMs).toBe(HEARTBEAT_INTERVAL_MS); tick = cb; return () => undefined; },
       runFork: async (o) => { calls.push(`${o.repo}@${(k.c.t - Date.parse("2026-12-20T22:00:00Z")) / 60000}`); return seq.shift() ?? report([]); },
       syncFork: async () => "up_to_date",
     };
@@ -69,6 +72,40 @@ describe("night loop", () => {
     expect(ev.some((e) => e.event === "night.skip_fork")).toBe(true);
     expect(ev.at(-1)?.event).toBe("night.end");
     expect(k.c.t).toBe(Date.parse("2026-12-20T22:00:00Z") + 3 * 3600_000);
+  });
+  it("keeps one-minute heartbeats arriving during a slow fixer call", async () => {
+    const stateDir = tmp();
+    const log = new RunLog(join(stateDir, "slow.jsonl"));
+    const k = clock();
+    let workActive = false;
+    let heartbeatsDuringWork = 0;
+    const deps: NightDeps = {
+      now: k.now,
+      sleep: async (ms) => { k.c.t += ms; },
+      startHeartbeat: (callback, intervalMs) => {
+        expect(intervalMs).toBe(HEARTBEAT_INTERVAL_MS);
+        const timer = setInterval(() => { callback(); if (workActive) heartbeatsDuringWork += 1; }, 2);
+        return () => clearInterval(timer);
+      },
+      runFork: async () => {
+        workActive = true;
+        await new Promise<void>((resolve) => setTimeout(resolve, 24));
+        workActive = false;
+        k.c.t += 3_600_000;
+        return report(["parked"]);
+      },
+      syncFork: async () => "up_to_date",
+    };
+    const sum = await runNight({ ...base(stateDir), hours: 1, forks: [{ repo: REPO, sonarOrg: "o", sonarProject: "k" }] }, deps, log);
+    const data = collectReport({ stateDir: tmp(), logDirs: [join(stateDir, "missing")], now: new Date() });
+    const logData = collectReport({ stateDir: tmp(), logDirs: [join(stateDir, "logs"), stateDir], now: new Date() });
+    expect(sum.cycles).toBeGreaterThan(0);
+    expect(heartbeatsDuringWork).toBeGreaterThan(0);
+    expect(events(log).filter((e) => e.event === "night.heartbeat").length).toBeGreaterThan(0);
+    expect(data.longestHeartbeatGapSeconds).toBeNull();
+    expect(logData.heartbeats).toBeGreaterThan(0);
+    expect(logData.longestHeartbeatGapSeconds).toEqual(expect.any(Number));
+    expect(logData.longestHeartbeatGapSeconds).toBeLessThan(10);
   });
   it("polls every heartbeat while only usage-limit waits remain, and logs the state", async () => {
     const k = clock();
@@ -180,7 +217,7 @@ function seedState() {
   writeFileSync(join(logs, "a.jsonl"), [
     { event: "provider_wait", ts: "2026-12-20T10:00:00Z" }, { event: "run.recovered", fileIds: ["x", "y"], ts: "2026-12-20T10:00:00Z" },
     { event: "workflow.resume", ts: "2026-12-20T10:00:00Z" }, { event: "night.state", ts: "2026-12-20T10:00:00Z" }, { event: "night.heartbeat", ts: "2026-12-20T10:00:00Z" },
-    { event: "night.error", ts: "2026-12-20T10:00:00Z" }, { event: "night.skip_fork", repo: "me/second", ts: "2026-12-20T10:00:00Z" }, { event: "provider_wait", ts: "2026-01-01T00:00:00Z" },
+    { event: "night.error", ts: "2026-12-20T10:00:00Z" }, { event: "night.skip_fork", repo: "me/second", ts: "2026-12-20T10:00:00Z" }, { event: "fixer.start", fileId: fileId(REPO, "a.ts"), ts: "2026-12-20T10:00:00Z" }, { event: "provider_wait", ts: "2026-01-01T00:00:00Z" },
   ].map((e) => JSON.stringify(e)).join("\n") + "\nnot json\n");
   return stateDir;
 }
@@ -195,8 +232,8 @@ describe("morning report", () => {
     expect(d.parked[0]).toMatchObject({ code: "strict_lint_conflict", reason: "verify failed: lint failed" });
     expect(d.waiting[0]?.reason).toBe("ci_red: CI red");
     expect(d).toMatchObject({ sessions: 2, costUsd: 0.5, coveredUsd: 0.5, providerWaits: 1, crashRecoveries: 2, resumes: 1, nightCycles: 1, heartbeats: 1, nightErrors: 1, skippedForks: ["me/second"] });
-    expect(d.selfAssessment).toContain("2 of 6 attempted items merged");
-    expect(d).toMatchObject({ attempted: 6, merged: 2, parkedCount: 1, waitingCount: 2, queuedCount: 1 });
+    expect(d.selfAssessment).toContain("merged 2, parked 1, waiting 2, still queued 1 (tried 1 this run)");
+    expect(d).toMatchObject({ attempted: 6, merged: 2, parkedCount: 1, waitingCount: 2, queuedCount: 1, triedThisRun: 1 });
     expect(d.heartbeatCheck).toMatchObject({ status: "stale", ageMinutes: expect.any(Number) });
     const md = renderMarkdown(d);
     expect(md).toContain("| me/fork | 10 | 9 | 2 | 1 | 1 | 1 | 1 |");
@@ -211,7 +248,7 @@ describe("morning report", () => {
   it("is honest when there is nothing", () => {
     const d = collectReport({ stateDir: tmp(), logDirs: [], now: new Date("2026-12-21T06:00:00Z") });
     expect(d.repos).toEqual([]);
-    expect(d.selfAssessment).toContain("no PR merged");
+    expect(d.selfAssessment).toContain("merged 0, parked 0, waiting 0, still queued 0 (tried 0 this run)");
     expect(renderMarkdown(d)).toContain("(no items in the ledger)");
     expect(renderHtml(d)).toContain("No items in the ledger.");
   });

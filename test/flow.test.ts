@@ -280,10 +280,21 @@ describe("per-item workflow", () => {
     expect(s.fake.state.created).toBe(false);
   });
 
-  it("hands to a human when the gate gives no verdict or CI is red", async () => {
-    const none = await setup({}, "NONE");
-    expect((await processItem(item, none.deps)).stop?.kind).toBe("human");
-    expect(none.state()).toBe("pr_for_human");
+  it("keeps a missing Sonar verdict gate_pending and re-polls until 30 minutes, then hands off with gate_timeout", async () => {
+    const s = await withPr({}, "gate_pending", "NONE");
+    const first = await processItem(item, s.deps);
+    expect(first.stop).toMatchObject({ kind: "wait", code: "gate_timeout" });
+    expect(s.state()).toBe("gate_pending");
+    s.clock.now = new Date(s.clock.now.getTime() + 2);
+    const second = await processItem(item, s.deps);
+    expect(second.stop?.kind).toBe("wait");
+    expect(s.state()).toBe("gate_pending");
+    s.clock.now = new Date(s.clock.now.getTime() + 30 * 60_000);
+    const timedOut = await processItem(item, s.deps);
+    expect(timedOut.stop).toMatchObject({ kind: "human", code: "gate_timeout", reason: expect.stringContaining("30 minutes") });
+    expect(s.state()).toBe("pr_for_human");
+  });
+  it("hands a red CI result to a human", async () => {
     const red = await setup({ ci: "FAILURE" }, "OK");
     const out = await processItem(item, red.deps);
     expect(out.stop).toMatchObject({ kind: "human", reason: "CI red" });

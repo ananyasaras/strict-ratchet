@@ -47,7 +47,9 @@ export interface ReportData {
   heartbeats: number;
   nightErrors: number;
   heartbeatCheck: { status: "ok" | "stale" | "none"; ageMinutes: number | null };
+  longestHeartbeatGapSeconds: number | null;
   attempted: number;
+  triedThisRun: number;
   merged: number;
   parkedCount: number;
   waitingCount: number;
@@ -196,6 +198,7 @@ export function collectReport(input: ReportInput): ReportData {
   const waitingCount = rows.reduce((n, r) => n + r.waitingForYou + r.waitingForReset, 0);
   const queuedCount = rows.reduce((n, r) => n + r.queued, 0);
   const attempted = merged + parkedCount + waitingCount + queuedCount;
+  const triedThisRun = new Set(logs.filter((e) => e.event === "fixer.start" && typeof e["fileId"] === "string").map((e) => String(e["fileId"]))).size;
   const pct = before > 0 ? Math.round((removedTotal / before) * 1000) / 10 : 0;
   const parkedN = parked.length;
   const verdict =
@@ -204,7 +207,7 @@ export function collectReport(input: ReportInput): ReportData {
       : parkedN > merged
         ? "low yield: more items parked than merged, the parked reasons are the work list"
         : "steady yield, every merged file has proven identical emit";
-  const selfAssessment = `Honest take: ${merged} of ${attempted} attempted items merged, ${parkedN} parked, ${removedTotal} of ${before} strict-only errors removed (${pct}%): ${verdict}.`;
+  const selfAssessment = `Honest take: merged ${merged}, parked ${parkedCount}, waiting ${waitingCount}, still queued ${queuedCount} (tried ${triedThisRun} this run); ${removedTotal} of ${before} strict-only errors removed (${pct}%): ${verdict}.`;
 
   return {
     generatedAt: input.now.toISOString(),
@@ -231,7 +234,22 @@ export function collectReport(input: ReportInput): ReportData {
       const ageMinutes = Math.max(0, Math.floor((input.now.getTime() - anchor) / 60_000));
       return { status: ageMinutes > 20 ? "stale" as const : "ok" as const, ageMinutes };
     })(),
+    longestHeartbeatGapSeconds: (() => {
+      const starts = logs.filter((e) => e.event === "night.start" && typeof e.ts === "string").map((e) => Date.parse(e.ts as string));
+      const ends = logs.filter((e) => e.event === "night.end" && typeof e.ts === "string").map((e) => Date.parse(e.ts as string));
+      const beats = logs.filter((e) => e.event === "night.heartbeat" && typeof e.ts === "string").map((e) => Date.parse(e.ts as string));
+      let longestMs = 0;
+      for (let i = 0; i < starts.length; i += 1) {
+        const start = starts[i] as number;
+        const followingStart = starts[i + 1] ?? Number.POSITIVE_INFINITY;
+        const end = ends.find((x) => x >= start && x < followingStart) ?? Math.min(input.now.getTime(), followingStart);
+        const points = [start, ...beats.filter((x) => x >= start && x <= end).sort((a, b) => a - b), end];
+        for (let j = 1; j < points.length; j += 1) longestMs = Math.max(longestMs, (points[j] as number) - (points[j - 1] as number));
+      }
+      return starts.length === 0 ? null : Math.round(longestMs / 100) / 10;
+    })(),
     attempted,
+    triedThisRun,
     merged,
     parkedCount,
     waitingCount,
@@ -265,9 +283,9 @@ export function renderMarkdown(d: ReportData): string {
   L.push(`- Tirion sessions: ${d.sessions}, usage ${usd(d.costUsd)} of which ${usd(d.coveredUsd)} covered by the plan`);
   L.push(`- Provider waits (usage limit or connection lost): ${d.providerWaits}`);
   L.push(`- Crash recoveries: ${d.crashRecoveries} stale runs taken back, ${d.resumes} workflows resumed from a checkpoint`);
-  L.push(`- Night loop: ${d.nightCycles} cycles, ${d.heartbeats} heartbeats, ${d.nightErrors} errors`);
-  L.push(`- Heartbeat check: ${d.heartbeatCheck.status}${d.heartbeatCheck.ageMinutes === null ? "" : `, ${d.heartbeatCheck.ageMinutes} minutes since last heartbeat/start`}`);
-  L.push(`- Totals: ${d.attempted} attempted = ${d.merged} merged + ${d.parkedCount} parked + ${d.waitingCount} waiting + ${d.queuedCount} queued`);
+  L.push(`- Night loop: ${d.nightCycles} cycles, ${d.nightErrors} errors`);
+  L.push(`- Heartbeats: ${d.heartbeats}; longest gap ${d.longestHeartbeatGapSeconds === null ? "n/a" : `${d.longestHeartbeatGapSeconds}s`}`);
+  L.push(`- Totals: merged ${d.merged} + parked ${d.parkedCount} + waiting ${d.waitingCount} + still queued ${d.queuedCount} = ${d.attempted} items`);
   if (d.skippedForks.length > 0) L.push(`- Forks skipped (no Sonar project key yet): ${d.skippedForks.join(", ")}`);
   L.push("", `_Source: ledger, per-item records and run logs${d.since ? ` since ${d.since}` : ""}. Generated ${d.generatedAt}._`, "");
   return L.join("\n");
@@ -305,9 +323,9 @@ ${list(d.parked, (r) => `<code>${esc(r.file)}</code> in ${esc(r.repo)}: <span cl
 <ul><li>Tirion sessions: ${d.sessions}, usage ${usd(d.costUsd)}, of which ${usd(d.coveredUsd)} covered by the plan</li>
 <li>Provider waits (usage limit or connection lost): ${d.providerWaits}</li>
 <li>Crash recoveries: ${d.crashRecoveries} stale runs taken back, ${d.resumes} workflows resumed from a checkpoint</li>
-<li>Night loop: ${d.nightCycles} cycles, ${d.heartbeats} heartbeats, ${d.nightErrors} errors</li>
-  <li>Heartbeat check: ${d.heartbeatCheck.status}${d.heartbeatCheck.ageMinutes === null ? "" : `, ${d.heartbeatCheck.ageMinutes} minutes since last heartbeat/start`}</li>
-  <li>Totals: ${d.attempted} attempted = ${d.merged} merged + ${d.parkedCount} parked + ${d.waitingCount} waiting + ${d.queuedCount} queued</li>
+<li>Night loop: ${d.nightCycles} cycles, ${d.nightErrors} errors</li>
+  <li>Heartbeats: ${d.heartbeats}; longest gap ${d.longestHeartbeatGapSeconds === null ? "n/a" : `${d.longestHeartbeatGapSeconds}s`}</li>
+  <li>Totals: merged ${d.merged} + parked ${d.parkedCount} + waiting ${d.waitingCount} + still queued ${d.queuedCount} = ${d.attempted} items</li>
 ${d.skippedForks.length > 0 ? `<li>Forks skipped (no Sonar project key yet): ${esc(d.skippedForks.join(", "))}</li>` : ""}</ul>
 <p class="muted">Source: ledger, per-item records and run logs${d.since ? ` since ${esc(d.since)}` : ""}. Generated ${esc(d.generatedAt)}.</p>
 </body></html>

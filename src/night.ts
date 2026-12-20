@@ -22,6 +22,8 @@ export interface NightDeps {
   /** Records the fork's baseline (strict-only total on its default branch) in the ledger. */
   baseline?(opts: RunOpts, log: RunLog): Promise<number>;
   preflight?(): Promise<void>;
+  /** Starts a periodic callback independently of the work loop and returns its cancellation function. */
+  startHeartbeat?(callback: () => void, intervalMs: number): () => void;
   now(): Date;
   sleep(ms: number): Promise<void>;
 }
@@ -54,6 +56,7 @@ function runOptsFor(f: ForkCfg, opts: NightOpts): RunOpts {
   return { repo: f.repo, owner: f.repo.split("/")[0] ?? "", stateDir: opts.stateDir, sonarOrg: f.sonarOrg, sonarProjectKey: f.sonarProject, maxItems: opts.maxItems, wait: false };
 }
 
+export const HEARTBEAT_INTERVAL_MS = 60_000;
 export const DEFAULTS = { heartbeatMs: 10 * 60_000, harvestEveryMs: 60 * 60_000, maxItems: 3 };
 
 /**
@@ -80,19 +83,26 @@ export async function runNight(opts: NightOpts, deps: NightDeps, log: RunLog): P
       log.append("night.skip_fork", { repo: f.repo, reason: e instanceof Error ? e.message : String(e) });
     }
   }
-  for (const f of active) {
-    if (!deps.baseline) break;
-    try {
-      await deps.baseline(runOptsFor(f, opts), log);
-    } catch (e) {
-      log.append("night.error", { repo: f.repo, step: "baseline", error: e instanceof Error ? e.message : String(e) });
-    }
-  }
   log.append("night.start", { hours: opts.hours, until: new Date(end).toISOString(), forks: active.map((f) => f.repo), skipped });
-
+  const heartbeat = () => log.append("night.heartbeat", { states: { ...states }, left_ms: Math.max(0, end - deps.now().getTime()) });
+  const startHeartbeat = deps.startHeartbeat ?? ((callback: () => void, intervalMs: number) => {
+    const timer = setInterval(callback, intervalMs);
+    timer.unref();
+    return () => clearInterval(timer);
+  });
+  const stopHeartbeat = startHeartbeat(heartbeat, HEARTBEAT_INTERVAL_MS);
   let cycles = 0;
   let consecutiveProviderFailures = 0;
-  nightLoop: while (deps.now().getTime() < end) {
+  try {
+    for (const f of active) {
+      if (!deps.baseline) break;
+      try {
+        await deps.baseline(runOptsFor(f, opts), log);
+      } catch (e) {
+        log.append("night.error", { repo: f.repo, step: "baseline", error: e instanceof Error ? e.message : String(e) });
+      }
+    }
+    nightLoop: while (deps.now().getTime() < end) {
     cycles += 1;
     for (const f of active) {
       const t = deps.now().getTime();
@@ -141,8 +151,10 @@ export async function runNight(opts: NightOpts, deps: NightDeps, log: RunLog): P
     if (soonest <= t) continue;
     const ms = Math.min(opts.heartbeatMs, soonest - t, end - t);
     await deps.sleep(ms);
-    log.append("night.heartbeat", { states, left_ms: Math.max(0, end - deps.now().getTime()) });
     if (active.length === 0) break;
+    }
+  } finally {
+    stopHeartbeat();
   }
   const endedAt = deps.now().toISOString();
   log.append("night.end", { cycles, states, skipped });
