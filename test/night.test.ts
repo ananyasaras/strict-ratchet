@@ -1,0 +1,233 @@
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { main, type CliDeps } from "../src/cli.js";
+import type { RunReport } from "../src/commands.js";
+import { GhOps } from "../src/gh.js";
+import { fileId } from "../src/harvest/harvest.js";
+import { Ledger } from "../src/ledger/ledger.js";
+import { RunLog } from "../src/log/runLog.js";
+import { DEFAULTS, nightWithReport, runNight, type NightDeps, type NightOpts } from "../src/night.js";
+import { parseRepos, ReposError } from "../src/repos.js";
+import { collectReport, renderHtml, renderMarkdown, reportNow } from "../src/report.js";
+import { fakeExec, makeOrigin } from "./env.js";
+import { GitOps } from "../src/git.js";
+
+const tmp = () => mkdtempSync(join(tmpdir(), "night-"));
+const REPO = "me/fork";
+
+describe("repos.yaml", () => {
+  it("parses forks, comments and quotes", () => {
+    const f = parseRepos('# c\nforks:\n  - repo: a/b\n    sonar_org: o # x\n    sonar_project: "<K>"\n  - repo: c/d\n');
+    expect(f).toEqual([{ repo: "a/b", sonarOrg: "o", sonarProject: "<K>" }, { repo: "c/d", sonarOrg: "", sonarProject: "" }]);
+  });
+  it("rejects bad input", () => {
+    for (const t of ["", "forks:\n", "x: 1\n", "forks:\n  - repo: nope\n", "forks:\n  - bad: 1\n", "forks:\n  ???\n", "forks:\n    repo: a/b\n"]) expect(() => parseRepos(t)).toThrow(ReposError);
+  });
+  it("the shipped repos.yaml lists both forks", () => {
+    const f = parseRepos(readFileSync(join(__dirname, "..", "repos.yaml"), "utf8"));
+    expect(f.map((x) => x.repo)).toEqual(["ananyasaras/obsidian-linter", "ananyasaras/express-openapi-validator"]);
+    expect(f[1]?.sonarProject).toMatch(/^<.*>$/);
+  });
+});
+
+function clock() {
+  const c = { t: Date.parse("2026-12-20T22:00:00Z") };
+  return { c, now: () => new Date(c.t), sleep: async (ms: number) => { c.t += ms; } };
+}
+const report = (kinds: (string | undefined)[], waitUntil?: string): RunReport => ({
+  fork: REPO,
+  reasons: {},
+  items: kinds.map((k, i) => ({ fileId: `f${i}`, file: `f${i}.ts`, outcome: { state: undefined, stop: k ? { kind: k as "wait", reason: "r" } : undefined, costUsd: 0, prUrl: undefined, waitUntil } })),
+});
+const base = (stateDir: string): NightOpts => ({
+  forks: [{ repo: REPO, sonarOrg: "o", sonarProject: "k" }, { repo: "me/second", sonarOrg: "o", sonarProject: "<PLACEHOLDER>" }],
+  hours: 3, stateDir, maxItems: 3, heartbeatMs: DEFAULTS.heartbeatMs, harvestEveryMs: DEFAULTS.harvestEveryMs,
+});
+const events = (log: RunLog) => readFileSync(log.path, "utf8").trim().split("\n").map((l) => JSON.parse(l) as { event: string; [k: string]: unknown });
+
+describe("night loop", () => {
+  it("works, idles with hourly re-harvest and sync, heartbeats every 10 minutes, skips the placeholder fork, stops at the limit", async () => {
+    const k = clock();
+    const log = new RunLog(join(tmp(), "n.jsonl"), k.now);
+    const calls: string[] = [];
+    const seq = [report(["merged"]), report(["parked"]), report([])];
+    const deps: NightDeps = {
+      now: k.now, sleep: k.sleep,
+      runFork: async (o) => { calls.push(`${o.repo}@${(k.c.t - Date.parse("2026-12-20T22:00:00Z")) / 60000}`); return seq.shift() ?? report([]); },
+      syncFork: async () => "up_to_date",
+    };
+    const sum = await runNight(base(tmp()), deps, log);
+    expect(calls.slice(0, 3)).toEqual([`${REPO}@0`, `${REPO}@0`, `${REPO}@0`]);
+    expect(calls[3]).toBe(`${REPO}@60`);
+    expect(calls).toHaveLength(5);
+    expect(sum.skipped).toEqual(["me/second"]);
+    expect(sum.states[REPO]).toBe("idle");
+    const ev = events(log);
+    expect(ev.filter((e) => e.event === "night.heartbeat").length).toBeGreaterThanOrEqual(15);
+    expect(ev.some((e) => e.event === "night.skip_fork")).toBe(true);
+    expect(ev.at(-1)?.event).toBe("night.end");
+    expect(k.c.t).toBe(Date.parse("2026-12-20T22:00:00Z") + 3 * 3600_000);
+  });
+  it("polls every heartbeat while only usage-limit waits remain, and logs the state", async () => {
+    const k = clock();
+    const log = new RunLog(join(tmp(), "w.jsonl"), k.now);
+    let n = 0;
+    const deps: NightDeps = { now: k.now, sleep: k.sleep, runFork: async () => { n += 1; return report(["wait"], "2026-12-21T01:00:00Z"); }, syncFork: async () => "synced" };
+    const sum = await runNight({ ...base(tmp()), hours: 1, forks: [{ repo: REPO, sonarOrg: "o", sonarProject: "k" }] }, deps, log);
+    expect(n).toBe(6);
+    expect(sum.states[REPO]).toBe("waiting_for_reset");
+    expect(events(log).filter((e) => e.event === "night.waiting_for_reset")[0]?.until).toBe("2026-12-21T01:00:00Z");
+  });
+  it("re-harvests at once after a sync that brought commits, and survives errors and a failing sync", async () => {
+    const k = clock();
+    const log = new RunLog(join(tmp(), "e.jsonl"), k.now);
+    let n = 0;
+    const deps: NightDeps = {
+      now: k.now, sleep: k.sleep,
+      runFork: async () => { n += 1; if (n === 1) throw new Error("boom"); return report([]); },
+      syncFork: async () => { throw new Error("sync down"); },
+    };
+    const sum = await runNight({ ...base(tmp()), hours: 0.5, forks: [{ repo: REPO, sonarOrg: "o", sonarProject: "k" }] }, deps, log);
+    const names = events(log).map((e) => e.event);
+    expect(names).toContain("night.error");
+    expect(sum.states[REPO]).toBe("idle");
+    const k2 = clock();
+    const log2 = new RunLog(join(tmp(), "s.jsonl"), k2.now);
+    let m = 0;
+    await runNight({ ...base(tmp()), hours: 0.2, forks: [{ repo: REPO, sonarOrg: "o", sonarProject: "k" }] }, { now: k2.now, sleep: k2.sleep, runFork: async () => { m += 1; return report([]); }, syncFork: async () => (m < 3 ? "synced" : "diverged") }, log2);
+    expect(m).toBeGreaterThanOrEqual(3);
+  });
+  it("ends at once when every fork is skipped", async () => {
+    const k = clock();
+    const log = new RunLog(join(tmp(), "x.jsonl"), k.now);
+    const sum = await runNight({ ...base(tmp()), forks: [{ repo: "a/b", sonarOrg: "", sonarProject: "k" }] }, { now: k.now, sleep: k.sleep, runFork: async () => report([]), syncFork: async () => "up_to_date" }, log);
+    expect(sum.skipped).toEqual(["a/b"]);
+  });
+});
+
+function seedState() {
+  const stateDir = tmp();
+  const logs = join(stateDir, "logs");
+  mkdirSync(join(stateDir, "items"), { recursive: true });
+  mkdirSync(logs, { recursive: true });
+  const l = new Ledger(join(stateDir, "ledger.sqlite"));
+  const put = (file: string, to: string[], ctx?: object) => {
+    const e = l.enqueue(REPO, file);
+    for (const s of to) l.transition(e.id, s as "fixing");
+    if (ctx) writeFileSync(join(stateDir, "items", `${fileId(REPO, file)}.json`), JSON.stringify({ repo: REPO, file, ...ctx }));
+  };
+  const merged = ["fixing", "patched", "pushed", "pr_open", "gate_pending", "merged"];
+  put("a.ts", merged, { before: { total: 10 }, verify: { totalBefore: 10, totalAfter: 9, emitIdentical: true }, sessions: ["sess_1", "sess_2"], costUsd: 0.5, coveredUsd: 0.5, prUrl: "https://x/pull/1" });
+  put("hand.ts", merged, { before: { total: 9 }, verify: { totalBefore: 9, totalAfter: 8, emitIdentical: false } });
+  put("p.ts", ["fixing", "parked"], { before: { total: 8 }, stop: { kind: "parked", code: "strict_lint_conflict", reason: "verify failed: lint failed\nline2 <b>" } });
+  put("w.ts", ["fixing", "patched", "pushed", "pr_open", "gate_pending", "pr_for_human"], { stop: { kind: "human", code: "ci_red", reason: "CI red" }, prUrl: "https://x/pull/2" });
+  put("r.ts", ["fixing", "waiting_for_reset"], {});
+  put("q.ts", []);
+  l.close();
+  writeFileSync(join(logs, "a.jsonl"), [
+    { event: "provider_wait", ts: "2026-12-20T10:00:00Z" }, { event: "run.recovered", fileIds: ["x", "y"], ts: "2026-12-20T10:00:00Z" },
+    { event: "workflow.resume", ts: "2026-12-20T10:00:00Z" }, { event: "night.state", ts: "2026-12-20T10:00:00Z" }, { event: "night.heartbeat", ts: "2026-12-20T10:00:00Z" },
+    { event: "night.error", ts: "2026-12-20T10:00:00Z" }, { event: "night.skip_fork", repo: "me/second", ts: "2026-12-20T10:00:00Z" }, { event: "provider_wait", ts: "2026-01-01T00:00:00Z" },
+  ].map((e) => JSON.stringify(e)).join("\n") + "\nnot json\n");
+  return stateDir;
+}
+
+describe("morning report", () => {
+  it("takes every number from the ledger, item records and logs", () => {
+    const stateDir = seedState();
+    const d = collectReport({ stateDir, logDirs: [join(stateDir, "logs"), join(stateDir, "nope")], since: new Date("2026-06-01T00:00:00Z"), now: new Date("2026-12-21T06:00:00Z") });
+    expect(d.repos).toEqual([{ repo: REPO, before: 10, after: 9, removed: 1, merged: 2, waitingForYou: 1, parked: 1, queued: 1, waitingForReset: 1 }]);
+    expect(d.ratcheted.map((r) => r.file)).toEqual(["a.ts"]);
+    expect(d.mergedUnproven).toBe(1);
+    expect(d.parked[0]).toMatchObject({ code: "strict_lint_conflict", reason: "verify failed: lint failed" });
+    expect(d.waiting[0]?.reason).toBe("ci_red: CI red");
+    expect(d).toMatchObject({ sessions: 2, costUsd: 0.5, coveredUsd: 0.5, providerWaits: 1, crashRecoveries: 2, resumes: 1, nightCycles: 1, heartbeats: 1, nightErrors: 1, skippedForks: ["me/second"] });
+    expect(d.selfAssessment).toContain("2 of 5 attempted items merged");
+    const md = renderMarkdown(d);
+    expect(md).toContain("| me/fork | 10 | 9 | 2 | 1 | 1 | 1 | 1 |");
+    expect(md).toContain("[PR](https://x/pull/1)");
+    expect(md).toContain("**strict_lint_conflict**");
+    expect(md).toContain("merged without a recorded emit proof");
+    const html = renderHtml(d);
+    expect(html).toContain("<!doctype html>");
+    expect(html).toContain('<a href="https://x/pull/1">PR</a>');
+    expect(html).not.toContain("<b>");
+  });
+  it("is honest when there is nothing", () => {
+    const d = collectReport({ stateDir: tmp(), logDirs: [], now: new Date("2026-12-21T06:00:00Z") });
+    expect(d.repos).toEqual([]);
+    expect(d.selfAssessment).toContain("no PR merged");
+    expect(renderMarkdown(d)).toContain("(no items in the ledger)");
+    expect(renderHtml(d)).toContain("No items in the ledger.");
+  });
+  it("calls low yield when parked outnumber merged, and writes both files", () => {
+    const stateDir = tmp();
+    const l = new Ledger(join(stateDir, "ledger.sqlite"));
+    for (const f of ["a.ts", "b.ts", "c.ts"]) { const e = l.enqueue(REPO, f); l.transition(e.id, "fixing"); l.transition(e.id, "parked"); }
+    const e = l.enqueue(REPO, "m.ts");
+    for (const s of ["fixing", "patched", "pushed", "pr_open", "gate_pending", "merged"]) l.transition(e.id, s as "fixing");
+    l.close();
+    const out = tmp();
+    const r = reportNow(stateDir, out, undefined, new Date("2026-12-21T06:00:00Z"));
+    expect(readFileSync(r.md, "utf8")).toContain("low yield");
+    expect(readFileSync(r.html, "utf8")).toContain("Morning report 2026-12-21");
+  });
+});
+
+describe("night and report commands", () => {
+  const d = (over: Partial<CliDeps> = {}): CliDeps => ({ env: {}, initFork: async () => ({ prUrl: undefined, skipped: true }), run: async () => report([]), ...over });
+  const call = async (argv: string[], deps: CliDeps) => { const lines: string[] = []; return { code: await main(argv, (l) => lines.push(l), deps), lines }; };
+  it("night validates hours, items and the config, then prints the report paths", async () => {
+    let seen: NightOpts | undefined;
+    const deps = d({ night: async (o) => { seen = o; return ["night: ok"]; } });
+    const ok1 = await call(["night", "--hours", "2"], deps);
+    expect(ok1).toEqual({ code: 0, lines: ["night: ok"] });
+    expect(seen?.hours).toBe(2);
+    expect(seen?.forks).toHaveLength(2);
+    expect(seen?.maxItems).toBe(DEFAULTS.maxItems);
+    for (const a of [["--hours", "0"], ["--hours", "x"], ["--hours", "30"], ["--max-items", "0"], ["--config", "nope.yaml"]]) expect((await call(["night", ...a], deps)).code).toBe(2);
+    const bad = join(tmp(), "bad.yaml");
+    writeFileSync(bad, "nonsense\n");
+    expect((await call(["night", "--config", bad], deps)).code).toBe(2);
+    expect((await call(["night"], d())).code).toBe(0);
+  });
+  it("report prints both paths and validates --since", async () => {
+    let since: Date | undefined;
+    const deps = d({ report: (_s, _r, s) => { since = s; return { md: "m.md", html: "m.html" }; } });
+    expect(await call(["report", "--since", "2026-12-20T00:00:00Z"], deps)).toEqual({ code: 0, lines: ["report: m.md", "report: m.html"] });
+    expect(since?.toISOString()).toBe("2026-12-20T00:00:00.000Z");
+    expect((await call(["report", "--since", "junk"], deps)).code).toBe(2);
+    expect((await call(["report"], d())).code).toBe(0);
+  });
+  it("nightWithReport runs the loop and writes the report", async () => {
+    const k = clock();
+    const runsDir = tmp();
+    const lines = await nightWithReport({ ...base(seedState()), hours: 0.1 }, { now: k.now, sleep: k.sleep, runFork: async () => report([]), syncFork: async () => "up_to_date" }, new RunLog(join(runsDir, "n.jsonl"), k.now), runsDir);
+    expect(lines[0]).toContain("night: ");
+    expect(readFileSync(lines[1]?.replace("report: ", "") ?? "", "utf8")).toContain("Morning report");
+  });
+});
+
+describe("fork sync and fast-forward", () => {
+  const run = (code: number, stdout: string, stderr = "") => new GhOps(async () => ({ code, stdout, stderr })).syncFork("a/b");
+  it("maps gh repo sync outcomes and never forces", async () => {
+    expect(await run(0, "Synced the master branch")).toBe("synced");
+    expect(await run(0, "already up-to-date")).toBe("up_to_date");
+    expect(await run(1, "", "can't sync because there are diverging commits")).toBe("diverged");
+    await expect(run(1, "", "network down")).rejects.toThrow(/sync failed/);
+    let args: string[] = [];
+    await new GhOps(async (_c, a) => { args = a; return { code: 0, stdout: "", stderr: "" }; }).syncFork("a/b");
+    expect(args).toEqual(["repo", "sync", "a/b"]);
+  });
+  it("fast-forwards a clone only when it can", async () => {
+    const origin = makeOrigin();
+    const fake = fakeExec(origin.url);
+    const g = new GitOps(fake.exec);
+    const dir = join(tmp(), "c");
+    await g.ensureClone(`${origin.url}.git`, dir);
+    expect(await g.fastForward(dir, "main")).toBe(true);
+    expect(await g.fastForward(dir, "nonexistent")).toBe(false);
+  });
+});

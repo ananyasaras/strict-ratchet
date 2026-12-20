@@ -40,6 +40,11 @@ export class GitOps {
     if (r.code !== 0) throw new GitError(`git clone failed: ${r.stderr.trim()}`);
   }
 
+  /** Moves the clone's checked-out default branch to origin's tip when that is a fast-forward; never anything else. */
+  async fastForward(dir: string, base: string): Promise<boolean> {
+    return (await this.exec("git", ["merge", "--ff-only", "--quiet", `origin/${base}`], { cwd: dir })).code === 0;
+  }
+
   async defaultBranchTip(dir: string, base: string): Promise<string> {
     return (await this.git(dir, ["rev-parse", `origin/${base}`])).trim();
   }

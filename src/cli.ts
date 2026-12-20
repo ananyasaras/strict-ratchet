@@ -2,9 +2,13 @@
 import { existsSync, readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { DEFAULTS, nightWithReport, type NightOpts } from "./night.js";
+import { parseRepos, ReposError } from "./repos.js";
+import { reportNow } from "./report.js";
+import { GhOps } from "./gh.js";
 import { plugWorker, runPlugTest } from "./plugtest.js";
 import { initFork, requeueItem, runFork, UsageError, type CommonOpts, type InitForkResult, type RunOpts, type RunReport } from "./commands.js";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { parseEnv, PROJECT_ROOT, resolveStateDir } from "./config.js";
 import { realExec } from "./exec.js";
 import { RunLog, defaultLogPath } from "./log/runLog.js";
@@ -20,6 +24,8 @@ export interface CliDeps {
   initFork(opts: CommonOpts): Promise<InitForkResult>;
   run(opts: RunOpts): Promise<RunReport>;
   plugTest?(runs: number): Promise<{ ok: boolean; lines: string[] }>;
+  night?(opts: NightOpts, log: RunLog, runsDir: string): Promise<string[]>;
+  report?(stateDir: string, runsDir: string, since: Date | undefined): { md: string; html: string };
   requeue?(fileId: string, stateDir: string): Promise<{ file: string; removedWorktree: boolean }>;
   env: Record<string, string | undefined>;
 }
@@ -31,6 +37,19 @@ function defaultDeps(): CliDeps {
     env: { ...fileEnv, ...process.env },
     initFork: (o) => initFork(o, realExec, new RunLog(defaultLogPath(new Date(), `${o.stateDir}/logs`))),
     run: (o) => runFork(o, { exec: realExec }),
+    night: (o, log, runsDir) =>
+      nightWithReport(
+        o,
+        {
+          runFork: (ro, l) => runFork(ro, { exec: realExec }, l),
+          syncFork: (repo) => new GhOps(realExec).syncFork(repo),
+          now: () => new Date(),
+          sleep: (ms) => new Promise<void>((r) => setTimeout(r, ms)),
+        },
+        log,
+        runsDir,
+      ),
+    report: (stateDir, runsDir, since) => reportNow(stateDir, runsDir, since, new Date()),
     requeue: (id, stateDir) => requeueItem({ fileId: id, stateDir }, realExec, new RunLog(defaultLogPath(new Date(), `${stateDir}/logs`))),
   };
 }
@@ -98,6 +117,30 @@ export async function main(argv: string[], out: (line: string) => void = console
       for (const l of r.lines) out(l);
       return r.ok ? 0 : 1;
     }
+    if (cmd === "night") {
+      const { values } = parseArgs({ args: rest, options: { config: { type: "string" }, hours: { type: "string" }, "state-dir": { type: "string" }, "max-items": { type: "string" } } });
+      const hours = Number(values.hours ?? "7");
+      if (!Number.isFinite(hours) || hours <= 0 || hours > 24) throw new UsageError("--hours must be a number above 0 and at most 24");
+      const maxItems = Number(values["max-items"] ?? DEFAULTS.maxItems);
+      if (!Number.isInteger(maxItems) || maxItems < 1) throw new UsageError("--max-items must be a positive integer");
+      const cfgPath = resolve(PROJECT_ROOT, values.config ?? "repos.yaml");
+      if (!existsSync(cfgPath)) throw new UsageError(`config not found: ${cfgPath}`);
+      const stateDir = resolveStateDir(values["state-dir"]);
+      const runsDir = join(PROJECT_ROOT, "runs");
+      const opts: NightOpts = { forks: parseRepos(readFileSync(cfgPath, "utf8")), hours, stateDir, maxItems, heartbeatMs: DEFAULTS.heartbeatMs, harvestEveryMs: DEFAULTS.harvestEveryMs };
+      const log = new RunLog(defaultLogPath(new Date(), runsDir));
+      for (const l of await (deps.night ?? (async () => []))(opts, log, runsDir)) out(l);
+      return 0;
+    }
+    if (cmd === "report") {
+      const { values } = parseArgs({ args: rest, options: { "state-dir": { type: "string" }, since: { type: "string" } } });
+      const since = values.since ? new Date(values.since) : undefined;
+      if (since && Number.isNaN(since.getTime())) throw new UsageError("--since must be an ISO date");
+      const r = (deps.report ?? (() => ({ md: "", html: "" })))(resolveStateDir(values["state-dir"]), join(PROJECT_ROOT, "runs"), since);
+      out(`report: ${r.md}`);
+      out(`report: ${r.html}`);
+      return 0;
+    }
     if (cmd === "requeue") {
       const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { "state-dir": { type: "string" } } });
       const id = positionals[0];
@@ -115,7 +158,7 @@ export async function main(argv: string[], out: (line: string) => void = console
     }
   } catch (e) {
     out(`${cmd}: ${e instanceof Error ? e.message : String(e)}`);
-    return e instanceof UsageError ? 2 : 1;
+    return e instanceof UsageError || e instanceof ReposError ? 2 : 1;
   }
   out(`${cmd}: not implemented`);
   return 0;

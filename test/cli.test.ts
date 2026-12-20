@@ -36,7 +36,7 @@ describe("cli", () => {
     expect((await call(["plug-test", "--runs", "2"], d)).code).toBe(1);
     expect((await call(["plug-test", "--runs", "x"], d)).code).toBe(2);
   });
-  it.each(["harvest", "night", "report"] as const)("%s is still a stub", async (cmd) => {
+  it.each(["harvest"] as const)("%s is still a stub", async (cmd) => {
     expect(COMMANDS).toContain(cmd);
     expect(await call([cmd])).toEqual({ code: 0, lines: [`${cmd}: not implemented`] });
   });

@@ -216,6 +216,8 @@ export async function runFork(opts: RunOpts, deps: RunDeps, log?: RunLog): Promi
   mkdirSync(opts.stateDir, { recursive: true });
   const repoDir = join(opts.stateDir, "clones", fork.nameWithOwner.replace("/", "__"));
   await git.ensureClone(`${fork.url}.git`, repoDir);
+  // Harvest the fork's current default branch, not the checkout from the first clone.
+  if (!(await git.fastForward(repoDir, fork.defaultBranch))) runLog.append("clone.not_fast_forwarded", { repo: fork.nameWithOwner });
   await ensureDeps(exec, repoDir);
 
   const ledger = new Ledger(join(opts.stateDir, "ledger.sqlite"));

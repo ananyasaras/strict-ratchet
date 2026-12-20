@@ -16,6 +16,8 @@ export interface PrInfo {
   state: "OPEN" | "CLOSED" | "MERGED";
 }
 
+export type SyncResult = "synced" | "up_to_date" | "diverged";
+
 export type CiState = "green" | "pending" | "red";
 
 /** Deterministic gh. Always scoped with --repo to the fork; upstream is never named. */
@@ -81,6 +83,15 @@ export class GhOps {
       else if (verdict !== "SUCCESS" && verdict !== "NEUTRAL" && verdict !== "SKIPPED") return "red";
     }
     return pending ? "pending" : "green";
+  }
+
+  /** Fast-forwards the FORK's default branch from its parent. Never forces: a diverged fork is skipped. Upstream is only read. */
+  async syncFork(repo: string): Promise<SyncResult> {
+    const r = await this.exec("gh", ["repo", "sync", repo]);
+    const text = `${r.stdout}\n${r.stderr}`;
+    if (r.code === 0) return /up.to.date/i.test(text) ? "up_to_date" : "synced";
+    if (/diverg|conflict|fast.forward|force/i.test(text)) return "diverged";
+    throw new GhError(`gh repo sync failed: ${r.stderr.trim()}`);
   }
 
   async prState(repo: string, number: number): Promise<PrInfo["state"]> {

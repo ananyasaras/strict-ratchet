@@ -1,0 +1,132 @@
+import { join } from "node:path";
+import { requireSonarKey, type RunOpts, type RunReport } from "./commands.js";
+import type { SyncResult } from "./gh.js";
+import type { RunLog } from "./log/runLog.js";
+import { collectReport, writeReport } from "./report.js";
+import type { ForkCfg } from "./repos.js";
+
+export interface NightOpts {
+  forks: ForkCfg[];
+  hours: number;
+  stateDir: string;
+  /** Items worked per fork per cycle. */
+  maxItems: number;
+  heartbeatMs: number;
+  /** An idle fork is re-harvested at most this often. */
+  harvestEveryMs: number;
+}
+
+export interface NightDeps {
+  runFork(opts: RunOpts, log: RunLog): Promise<RunReport>;
+  syncFork(repo: string): Promise<SyncResult>;
+  now(): Date;
+  sleep(ms: number): Promise<void>;
+}
+
+export type ForkState = "working" | "waiting_for_reset" | "idle" | "error";
+
+export interface NightSummary {
+  cycles: number;
+  startedAt: string;
+  endedAt: string;
+  /** Last state of each fork that was run, and the forks skipped. */
+  states: Record<string, ForkState>;
+  skipped: string[];
+}
+
+export const DEFAULTS = { heartbeatMs: 10 * 60_000, harvestEveryMs: 60 * 60_000, maxItems: 3 };
+
+/**
+ * Drains the queue of every fork. Per fork: work while there are items; when only usage-limit waits remain, keep
+ * polling every heartbeat; when empty, fast-forward the fork from upstream (skipped if diverged) and re-harvest
+ * hourly. Every state is logged; the loop stops at the time limit.
+ */
+export async function runNight(opts: NightOpts, deps: NightDeps, log: RunLog): Promise<NightSummary> {
+  const start = deps.now().getTime();
+  const end = start + opts.hours * 3_600_000;
+  const states: Record<string, ForkState> = {};
+  const nextAt = new Map<string, number>();
+  const skipped: string[] = [];
+  const active: ForkCfg[] = [];
+  for (const f of opts.forks) {
+    try {
+      requireSonarKey(f.sonarProject);
+      if (f.sonarOrg === "") throw new Error("sonar_org is empty");
+      active.push(f);
+      nextAt.set(f.repo, start);
+    } catch (e) {
+      skipped.push(f.repo);
+      log.append("night.skip_fork", { repo: f.repo, reason: e instanceof Error ? e.message : String(e) });
+    }
+  }
+  log.append("night.start", { hours: opts.hours, until: new Date(end).toISOString(), forks: active.map((f) => f.repo), skipped });
+
+  let cycles = 0;
+  while (deps.now().getTime() < end) {
+    cycles += 1;
+    for (const f of active) {
+      const t = deps.now().getTime();
+      if (t >= end) break;
+      if ((nextAt.get(f.repo) ?? 0) > t) continue;
+      const runOpts: RunOpts = {
+        repo: f.repo,
+        owner: f.repo.split("/")[0] ?? "",
+        stateDir: opts.stateDir,
+        sonarOrg: f.sonarOrg,
+        sonarProjectKey: f.sonarProject,
+        maxItems: opts.maxItems,
+        wait: false,
+      };
+      try {
+        const rep = await deps.runFork(runOpts, log);
+        const kinds = rep.items.map((i) => i.outcome.stop?.kind);
+        if (rep.items.length === 0) {
+          states[f.repo] = "idle";
+          const sync = await deps.syncFork(f.repo).catch((e: unknown) => {
+            log.append("night.error", { repo: f.repo, step: "sync", error: String(e) });
+            return "error" as const;
+          });
+          log.append("night.sync", { repo: f.repo, result: sync });
+          // New upstream commits mean new work: look again at once, else hourly.
+          nextAt.set(f.repo, deps.now().getTime() + (sync === "synced" ? 0 : opts.harvestEveryMs));
+        } else if (kinds.every((k) => k === "wait")) {
+          states[f.repo] = "waiting_for_reset";
+          const until = rep.items.map((i) => i.outcome.waitUntil).filter((x): x is string => typeof x === "string").sort()[0];
+          log.append("night.waiting_for_reset", { repo: f.repo, until: until ?? null, items: rep.items.length });
+          nextAt.set(f.repo, deps.now().getTime() + opts.heartbeatMs);
+        } else {
+          states[f.repo] = "working";
+          nextAt.set(f.repo, deps.now().getTime());
+        }
+      } catch (e) {
+        states[f.repo] = "error";
+        log.append("night.error", { repo: f.repo, step: "run", error: e instanceof Error ? e.message : String(e) });
+        nextAt.set(f.repo, deps.now().getTime() + opts.heartbeatMs);
+      }
+      log.append("night.state", { repo: f.repo, state: states[f.repo], cycle: cycles });
+    }
+    const t = deps.now().getTime();
+    if (t >= end) break;
+    const soonest = Math.min(...active.map((f) => nextAt.get(f.repo) ?? end), end);
+    if (soonest <= t) continue;
+    const ms = Math.min(opts.heartbeatMs, soonest - t, end - t);
+    await deps.sleep(ms);
+    log.append("night.heartbeat", { states, left_ms: Math.max(0, end - deps.now().getTime()) });
+    if (active.length === 0) break;
+  }
+  const endedAt = deps.now().toISOString();
+  log.append("night.end", { cycles, states, skipped });
+  return { cycles, startedAt: new Date(start).toISOString(), endedAt, states, skipped };
+}
+
+/** The night loop, then the morning report (Markdown + HTML) into `runsDir`. Returns the lines to print. */
+export async function nightWithReport(opts: NightOpts, deps: NightDeps, log: RunLog, runsDir: string): Promise<string[]> {
+  const sum = await runNight(opts, deps, log);
+  const paths = writeReport(
+    collectReport({ stateDir: opts.stateDir, logDirs: [join(opts.stateDir, "logs"), runsDir], since: new Date(sum.startedAt), now: deps.now() }),
+    runsDir,
+  );
+  log.append("night.report", paths);
+  const states = Object.entries(sum.states).map(([r, s]) => `${r}=${s}`).join(" ");
+  return [`night: ${sum.cycles} cycles${states ? `, ${states}` : ""}${sum.skipped.length > 0 ? `, skipped ${sum.skipped.join(", ")}` : ""}`, `report: ${paths.md}`, `report: ${paths.html}`];
+}
