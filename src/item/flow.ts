@@ -11,7 +11,7 @@ import {
   toolStep,
   type AgentWorkflowCheckpoint,
 } from "@future-agi/omega-core";
-import { buildTask, CHECK_CMD, installCheck, writeTask, type TirionLauncher } from "../fixer.js";
+import { buildTask, CHECK_CMD, FIXER_MODEL, FIXER_PROVIDER, installCheck, writeTask, type TirionLauncher } from "../fixer.js";
 import type { Exec } from "../exec.js";
 import type { GhOps, RepoInfo } from "../gh.js";
 import type { GitOps } from "../git.js";
@@ -35,6 +35,7 @@ export type ReasonCode =
   | "timeout"
   | "ci_red"
   | "fixer_failed"
+  | "provider_error"
   | "verify_failed";
 
 export interface Stop {
@@ -74,6 +75,8 @@ export interface ItemCtx {
   fixCommits?: Record<string, string>;
   /** Tirion session ids of every fixer run, for tracing a parked item. */
   sessions?: string[];
+  fixerProvider?: string;
+  fixerModel?: string;
   waitUntil?: string;
   sonarIssues?: SonarIssue[];
   verify?: VerifyResult;
@@ -372,17 +375,24 @@ async function runWorkflow(item: HarvestItem, ctx: ItemCtx, d: FlowDeps, save: (
     ctx.coveredUsd = (ctx.coveredUsd ?? 0) + (r.coveredUsd ?? 0);
     ctx.coveredMicros = (ctx.coveredMicros ?? 0) + (r.coveredMicros ?? 0);
     if (r.sessionId) ctx.sessions = [...(ctx.sessions ?? []), r.sessionId];
+    ctx.fixerProvider = FIXER_PROVIDER;
+    ctx.fixerModel = r.models?.[0] ?? FIXER_MODEL;
     d.log.append("fixer.end", { fileId: ctx.fileId, status: r.status, costUsd: r.costUsd ?? null, costMicros: r.costMicros ?? null, coveredUsd: r.coveredUsd ?? null, coveredMicros: r.coveredMicros ?? null, sessionId: r.sessionId ?? null, models: r.models ?? null, reasoningEffort: r.reasoningEffort ?? null, totalCostUsd: ctx.costUsd, detail: r.detail });
     if (r.status === "usage_limit") {
       const until = r.resetAt ?? new Date(now().getTime() + (d.defaultWaitMs ?? 5 * 3600_000)).toISOString();
       ctx.waitUntil = until;
       d.log.append("provider_wait", { fileId: ctx.fileId, resetAt: until, reported: r.resetAt !== undefined });
-      halt("wait", `usage limit; retry after ${until}`, "waiting_for_reset");
+      halt("wait", `usage limit; retry after ${until}`, "waiting_for_reset", "provider_error");
     } else if (r.status === "connection_lost") {
       const until = new Date(now().getTime() + 15 * 60_000).toISOString();
       ctx.waitUntil = until;
       d.log.append("provider_wait", { fileId: ctx.fileId, resetAt: until, reported: false, reason: "connection lost (exit 75)" });
-      halt("wait", `provider unreachable; retry after ${until}`, "waiting_for_reset");
+      halt("wait", `provider unreachable; retry after ${until}`, "waiting_for_reset", "provider_error");
+    } else if (r.status === "environment_error") {
+      const until = new Date(now().getTime() + 15 * 60_000).toISOString();
+      ctx.waitUntil = until;
+      d.log.append("provider_wait", { fileId: ctx.fileId, resetAt: until, reported: false, reason: "environment/provider failure", detail: r.detail });
+      halt("wait", `environment/provider failure; retry after ${until}: ${r.detail}`, "waiting_for_reset", "provider_error");
     } else if (r.status === "failed") {
       halt("parked", `fixer failed: ${r.detail}`, "parked", /exit 143|timed? ?out/i.test(r.detail) ? "timeout" : "fixer_failed");
     } else {

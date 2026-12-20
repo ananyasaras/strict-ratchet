@@ -21,6 +21,7 @@ export interface NightDeps {
   syncFork(repo: string): Promise<SyncResult>;
   /** Records the fork's baseline (strict-only total on its default branch) in the ledger. */
   baseline?(opts: RunOpts, log: RunLog): Promise<number>;
+  preflight?(): Promise<void>;
   now(): Date;
   sleep(ms: number): Promise<void>;
 }
@@ -61,6 +62,7 @@ export const DEFAULTS = { heartbeatMs: 10 * 60_000, harvestEveryMs: 60 * 60_000,
  * hourly. Every state is logged; the loop stops at the time limit.
  */
 export async function runNight(opts: NightOpts, deps: NightDeps, log: RunLog): Promise<NightSummary> {
+  await deps.preflight?.();
   const start = deps.now().getTime();
   const end = start + opts.hours * 3_600_000;
   const states: Record<string, ForkState> = {};
@@ -89,7 +91,8 @@ export async function runNight(opts: NightOpts, deps: NightDeps, log: RunLog): P
   log.append("night.start", { hours: opts.hours, until: new Date(end).toISOString(), forks: active.map((f) => f.repo), skipped });
 
   let cycles = 0;
-  while (deps.now().getTime() < end) {
+  let consecutiveProviderFailures = 0;
+  nightLoop: while (deps.now().getTime() < end) {
     cycles += 1;
     for (const f of active) {
       const t = deps.now().getTime();
@@ -98,6 +101,10 @@ export async function runNight(opts: NightOpts, deps: NightDeps, log: RunLog): P
       const runOpts = runOptsFor(f, opts);
       try {
         const rep = await deps.runFork(runOpts, log);
+        for (const item of rep.items) {
+          if (item.outcome.stop?.code === "provider_error" || item.outcome.stop?.kind === "wait" && item.outcome.stop.reason.includes("provider unreachable")) consecutiveProviderFailures += 1;
+          else consecutiveProviderFailures = 0;
+        }
         const kinds = rep.items.map((i) => i.outcome.stop?.kind);
         if (rep.items.length === 0) {
           states[f.repo] = "idle";
@@ -123,6 +130,10 @@ export async function runNight(opts: NightOpts, deps: NightDeps, log: RunLog): P
         nextAt.set(f.repo, deps.now().getTime() + opts.heartbeatMs);
       }
       log.append("night.state", { repo: f.repo, state: states[f.repo], cycle: cycles });
+      if (consecutiveProviderFailures >= 3) {
+        log.append("night.provider_circuit_breaker", { consecutive: consecutiveProviderFailures, message: "stopping after 3 consecutive environment/provider failures" });
+        break nightLoop;
+      }
     }
     const t = deps.now().getTime();
     if (t >= end) break;

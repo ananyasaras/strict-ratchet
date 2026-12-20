@@ -1,11 +1,11 @@
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { TirionLauncher } from "./fixer.js";
 import type { Exec } from "./exec.js";
 import { GhOps, type RepoInfo } from "./gh.js";
 import { GitOps } from "./git.js";
-import { harvestRepo, isTestPath, itemRank, type HarvestItem } from "./harvest/harvest.js";
+import { fileId, harvestRepo, isTestPath, itemRank, type HarvestItem } from "./harvest/harvest.js";
 import { processItem, reconcileFork, type FlowDeps, type ItemOutcome } from "./item/flow.js";
 import { Ledger } from "./ledger/ledger.js";
 import { RunLog, defaultLogPath } from "./log/runLog.js";
@@ -166,7 +166,7 @@ export function reasonCounts(items: RunReport["items"]): Record<string, number> 
   const counts: Record<string, number> = {};
   for (const i of items) {
     const s = i.outcome.stop;
-    if (s && (s.kind === "parked" || s.kind === "human")) counts[s.code ?? "unknown"] = (counts[s.code ?? "unknown"] ?? 0) + 1;
+    if (s && (s.kind === "parked" || s.kind === "human")) counts[s.code ?? (s.kind === "parked" ? "fixer_failed" : "manual_review")] = (counts[s.code ?? (s.kind === "parked" ? "fixer_failed" : "manual_review")] ?? 0) + 1;
   }
   return counts;
 }
@@ -331,4 +331,42 @@ export async function requeueItem(opts: RequeueOpts, exec: Exec, log: RunLog): P
   } finally {
     ledger.close();
   }
+}
+
+export interface RequeueMatchOpts {
+  match: string;
+  since: Date;
+  stateDir: string;
+  logDirs: string[];
+}
+
+/** Requeues only currently parked records whose fixer.end detail literally contains `match` after `since`. */
+export async function requeueMatching(opts: RequeueMatchOpts, exec: Exec, log: RunLog): Promise<string[]> {
+  requireAbsolute(opts.stateDir);
+  if (!opts.match) throw new UsageError("--match must not be empty");
+  if (Number.isNaN(opts.since.getTime())) throw new UsageError("--since must be an ISO date");
+  const ledger = new Ledger(join(resolve(opts.stateDir), "ledger.sqlite"));
+  let parked: Set<string>;
+  try {
+    parked = new Set(ledger.list("parked").map((e) => fileId(e.repo, e.file)));
+  } finally {
+    ledger.close();
+  }
+  const ids = new Set<string>();
+  for (const dir of opts.logDirs) {
+    if (!existsSync(dir)) continue;
+    for (const name of readdirSync(dir).filter((f) => f.endsWith(".jsonl"))) {
+      for (const line of readFileSync(join(dir, name), "utf8").split("\n")) {
+        try {
+          const event = JSON.parse(line) as { event?: string; ts?: string; detail?: string; fileId?: string };
+          if (event.event === "fixer.end" && typeof event.ts === "string" && Date.parse(event.ts) >= opts.since.getTime() && typeof event.detail === "string" && event.detail.includes(opts.match) && typeof event.fileId === "string" && parked.has(event.fileId)) ids.add(event.fileId);
+        } catch {
+          // Ignore torn or unrelated log lines.
+        }
+      }
+    }
+  }
+  const files: string[] = [];
+  for (const id of ids) files.push((await requeueItem({ fileId: id, stateDir: opts.stateDir }, exec, log)).file);
+  return files;
 }

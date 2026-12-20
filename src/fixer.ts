@@ -1,4 +1,5 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { Exec } from "./exec.js";
 import type { StrictDiag } from "./harvest/harvest.js";
@@ -122,7 +123,14 @@ export function writeTask(path: string, text: string): void {
 }
 
 export const FIXER_MODEL = "claude-sonnet-5-5";
+export const FIXER_PROVIDER = "anthropic";
 export const FIXER_EFFORT = "medium";
+export const NESTED_TIRION_MESSAGE = "run this from a normal terminal, not inside a Tirion session";
+
+/** Session markers set by the Tirion host; never launch a nested headless worker from that environment. */
+export function inTirionSession(env: Record<string, string | undefined>): boolean {
+  return ["TIRION_SHELL_EXECUTION_LINEAGE", "TIRION_SANDBOX", "TIRION_SANDBOX_FACTS", "TIRION_SANDBOX_LINEAGE", "TIRION_SANDBOX_NETWORK"].some((key) => Boolean(env[key]));
+}
 
 /** Exact headless launch. No --allow-network; Tirion never pushes. */
 export function tirionArgs(taskPath: string, worktree: string): string[] {
@@ -142,7 +150,7 @@ export function tirionArgs(taskPath: string, worktree: string): string[] {
 
 export interface FixerResult {
   /** `connection_lost` is Tirion's exit 75: the provider was unreachable and the same command is safe to rerun. */
-  status: "ok" | "usage_limit" | "failed" | "connection_lost";
+  status: "ok" | "usage_limit" | "failed" | "connection_lost" | "environment_error";
   /** Tirion session id (sess_...), when the output names one. */
   sessionId?: string | undefined;
   /** Models the usage JSON says were requested/served, to confirm the pin. */
@@ -226,6 +234,7 @@ export function parseCost(usage: unknown): Cost {
 }
 
 const LIMIT = /usage limit|limit reached|rate.?limit|quota|resets? (at|in)/i;
+const ENV_PROVIDER_FAILURE = /read-only file system|sandbox|authentication|unauthori[sz]ed|\bauth\b|unknown model|model.{0,30}(not found|unavailable)|connection|network|temporarily unavailable/i;
 const ISO = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?/;
 
 /** The last `n` non-empty lines of `s`, capped at `max` chars from the end. */
@@ -281,7 +290,17 @@ function parseCore(code: number, stdout: string, stderr: string): FixerResult {
     return { status: "usage_limit", costUsd, resetAt: reset, detail: text.trim().slice(0, 300) };
   }
   if (code === 0 && status !== "failed") return { status: "ok", costUsd, resetAt: undefined, detail: status ?? "" };
-  return { status: "failed", costUsd, resetAt: undefined, detail: failureDetail(code, body, stdout, stderr) };
+  return { status: ENV_PROVIDER_FAILURE.test(text) ? "environment_error" : "failed", costUsd, resetAt: undefined, detail: failureDetail(code, body, stdout, stderr) };
+}
+
+export async function preflightTirion(env: Record<string, string | undefined>, launcher: TirionLauncher): Promise<void> {
+  if (inTirionSession(env)) throw new Error(`detected an active Tirion session; ${NESTED_TIRION_MESSAGE}`);
+  try {
+    await launcher.preflight();
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new Error(`Tirion preflight failed: ${detail}; ${NESTED_TIRION_MESSAGE}`, { cause: error });
+  }
 }
 
 export class TirionLauncher {
@@ -289,6 +308,19 @@ export class TirionLauncher {
     private readonly exec: Exec,
     private readonly bin = process.env["TIRION_BIN"] ?? "tirion",
   ) {}
+
+  async preflight(): Promise<void> {
+    const dir = mkdtempSync(join(tmpdir(), "ratchet-preflight-"));
+    const taskPath = join(dir, "preflight.md");
+    try {
+      writeFileSync(taskPath, "Reply with exactly OK. Do not use tools or modify files.\n");
+      const result = await this.exec(this.bin, tirionArgs(taskPath, dir), { cwd: dir, timeoutMs: 120_000 });
+      const r = parseTirionResult(result.code, result.stdout, result.stderr);
+      if (r.status !== "ok") throw new Error(r.detail || `Tirion preflight status: ${r.status}`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
 
   async run(taskPath: string, worktree: string): Promise<FixerResult> {
     let res: FixerResult | undefined;

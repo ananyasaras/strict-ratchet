@@ -6,7 +6,7 @@ import { PROJECT_ROOT, resolveStateDir } from "../src/config.js";
 import { createOmega } from "@future-agi/omega-core";
 import { describe, expect, it } from "vitest";
 import { reconcileFork } from "../src/item/flow.js";
-import { initFork, requeueItem, RATCHET_SCRIPT, render, requireSonarKey, runFork, UsageError, type RunOpts } from "../src/commands.js";
+import { initFork, requeueItem, requeueMatching, RATCHET_SCRIPT, render, requireSonarKey, runFork, UsageError, type RunOpts } from "../src/commands.js";
 import { TirionLauncher } from "../src/fixer.js";
 import { GhOps } from "../src/gh.js";
 import { GitOps } from "../src/git.js";
@@ -69,6 +69,12 @@ describe("per-item workflow", () => {
     expect(branches).toContain(item.fileId);
   });
 
+  it("waits instead of parking on a Tirion environment/provider failure", async () => {
+    const s = await setup({ tirion: () => ({ code: 1, stdout: "", stderr: "Read-only file system: ~/.tirion" }) }, "OK");
+    const out = await processItem(item, s.deps);
+    expect(out.stop).toMatchObject({ kind: "wait", code: "provider_error" });
+    expect(s.state()).toBe("waiting_for_reset");
+  });
   it("retries once with Sonar issues, then parks on a second gate failure", async () => {
     const s = await setup({}, "ERROR");
     const out = await processItem(item, s.deps);
@@ -471,6 +477,29 @@ describe("commands", () => {
     await expect(requeueItem({ fileId: it0.fileId, stateDir: "rel" }, fake.exec, log)).rejects.toThrow(/absolute/);
   });
 
+  it("bulk requeues only parked items with matching fixer.end detail after the cutoff", async () => {
+    const stateDir = mkdtempSync(join(tmpdir(), "rq-match-"));
+    const since = new Date("2026-12-20T16:55:00Z");
+    const good = { repo: "me/fork", file: "bad.ts", id: fileId("me/fork", "bad.ts") };
+    const keep = { repo: "me/fork", file: "real.ts", id: fileId("me/fork", "real.ts") };
+    const ledger = new Ledger(join(stateDir, "ledger.sqlite"));
+    for (const item0 of [good, keep]) { const e = ledger.enqueue(item0.repo, item0.file); ledger.transition(e.id, "parked"); }
+    ledger.close();
+    mkdirSync(join(stateDir, "items"), { recursive: true });
+    for (const item0 of [good, keep]) writeFileSync(join(stateDir, "items", `${item0.id}.json`), JSON.stringify({ repo: item0.repo, file: item0.file, branch: `ratchet/${item0.id}` }));
+    const logs = join(stateDir, "logs");
+    mkdirSync(logs, { recursive: true });
+    writeFileSync(join(logs, "n.jsonl"), [
+      { event: "fixer.end", ts: "2026-12-20T16:56:00Z", fileId: good.id, detail: "Read-only file system" },
+      { event: "fixer.end", ts: "2026-12-20T16:54:00Z", fileId: keep.id, detail: "Read-only file system" },
+      { event: "fixer.end", ts: "2026-12-20T17:00:00Z", fileId: keep.id, detail: "genuine strict type failure" },
+    ].map((e) => JSON.stringify(e)).join("\n") + "\n");
+    const files = await requeueMatching({ match: "Read-only file system", since, stateDir, logDirs: [logs] }, async () => ok(), new RunLog(join(stateDir, "out.jsonl")));
+    expect(files).toEqual([good.file]);
+    const after = new Ledger(join(stateDir, "ledger.sqlite"));
+    expect(after.list().map((e) => e.state)).toEqual(["queued", "parked"]);
+    after.close();
+  });
   it("refuses a non-fork or a foreign owner", async () => {
     const origin = makeOrigin();
     const fake = fakeExec(origin.url);

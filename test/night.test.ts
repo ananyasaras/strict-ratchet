@@ -124,6 +124,31 @@ describe("night loop", () => {
     await runNight({ ...base(tmp()), hours: 0.2, forks: [{ repo: REPO, sonarOrg: "o", sonarProject: "k" }] }, { now: k2.now, sleep: k2.sleep, runFork: async () => { m += 1; return report([]); }, syncFork: async () => (m < 3 ? "synced" : "diverged") }, log2);
     expect(m).toBeGreaterThanOrEqual(3);
   });
+  it("runs preflight before baselines or loop work and refuses failures", async () => {
+    const k = clock();
+    const log = new RunLog(join(tmp(), "preflight.jsonl"), k.now);
+    const order: string[] = [];
+    await expect(runNight({ ...base(tmp()), hours: 0.1, forks: [{ repo: REPO, sonarOrg: "o", sonarProject: "k" }] }, {
+      now: k.now, sleep: k.sleep, preflight: async () => { order.push("preflight"); throw new Error("preflight real error"); },
+      baseline: async () => { order.push("baseline"); return 1; }, runFork: async () => { order.push("run"); return report([]); }, syncFork: async () => "up_to_date",
+    }, log)).rejects.toThrow("preflight real error");
+    expect(order).toEqual(["preflight"]);
+  });
+  it("stops after three consecutive environment/provider failures", async () => {
+    const k = clock();
+    const log = new RunLog(join(tmp(), "breaker.jsonl"), k.now);
+    let calls = 0;
+    const deps: NightDeps = {
+      now: k.now, sleep: k.sleep, syncFork: async () => "up_to_date",
+      runFork: async () => {
+        calls += 1;
+        return { fork: REPO, reasons: {}, items: [{ fileId: `f${calls}`, file: `f${calls}.ts`, outcome: { state: undefined, stop: { kind: "wait", code: "provider_error", reason: "read-only sandbox" }, costUsd: 0, prUrl: undefined, waitUntil: undefined } }] };
+      },
+    };
+    await runNight({ ...base(tmp()), hours: 1, forks: [{ repo: REPO, sonarOrg: "o", sonarProject: "k" }] }, deps, log);
+    expect(calls).toBe(3);
+    expect(events(log).some((e) => e.event === "night.provider_circuit_breaker")).toBe(true);
+  });
   it("ends at once when every fork is skipped", async () => {
     const k = clock();
     const log = new RunLog(join(tmp(), "x.jsonl"), k.now);
@@ -170,7 +195,9 @@ describe("morning report", () => {
     expect(d.parked[0]).toMatchObject({ code: "strict_lint_conflict", reason: "verify failed: lint failed" });
     expect(d.waiting[0]?.reason).toBe("ci_red: CI red");
     expect(d).toMatchObject({ sessions: 2, costUsd: 0.5, coveredUsd: 0.5, providerWaits: 1, crashRecoveries: 2, resumes: 1, nightCycles: 1, heartbeats: 1, nightErrors: 1, skippedForks: ["me/second"] });
-    expect(d.selfAssessment).toContain("2 of 5 attempted items merged");
+    expect(d.selfAssessment).toContain("2 of 6 attempted items merged");
+    expect(d).toMatchObject({ attempted: 6, merged: 2, parkedCount: 1, waitingCount: 2, queuedCount: 1 });
+    expect(d.heartbeatCheck).toMatchObject({ status: "stale", ageMinutes: expect.any(Number) });
     const md = renderMarkdown(d);
     expect(md).toContain("| me/fork | 10 | 9 | 2 | 1 | 1 | 1 | 1 |");
     expect(md).toContain("[PR](https://x/pull/1)");

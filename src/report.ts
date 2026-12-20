@@ -11,6 +11,8 @@ export interface Row {
   code: string;
   reason: string;
   pr: string | undefined;
+  provider: string | undefined;
+  model: string | undefined;
   removed: number;
 }
 
@@ -44,6 +46,12 @@ export interface ReportData {
   nightCycles: number;
   heartbeats: number;
   nightErrors: number;
+  heartbeatCheck: { status: "ok" | "stale" | "none"; ageMinutes: number | null };
+  attempted: number;
+  merged: number;
+  parkedCount: number;
+  waitingCount: number;
+  queuedCount: number;
   skippedForks: string[];
   selfAssessment: string;
 }
@@ -125,7 +133,6 @@ export function collectReport(input: ReportInput): ReportData {
   let sessions = 0;
   let costUsd = 0;
   let coveredUsd = 0;
-  let attempted = 0;
 
   // "Before" is the harvested baseline of the repo's default branch: the first one in the report window, else the latest.
   const baselineOf = (repo: string) => {
@@ -140,7 +147,6 @@ export function collectReport(input: ReportInput): ReportData {
     repos.set(e.repo, row);
     const ctx = readCtx(input.stateDir, e.repo, e.file);
     if (ctx) {
-      attempted += 1;
       sessions += ctx.sessions?.length ?? 0;
       costUsd += ctx.costUsd ?? 0;
       coveredUsd += ctx.coveredUsd ?? 0;
@@ -150,9 +156,11 @@ export function collectReport(input: ReportInput): ReportData {
       repo: e.repo,
       file: e.file,
       state: e.state,
-      code: ctx?.stop?.code ?? "",
+      code: ctx?.stop?.code ?? (e.state === "parked" ? "fixer_failed" : e.state === "pr_for_human" ? "manual_review" : ""),
       reason: firstLine(ctx?.stop?.reason, e.state),
       pr: ctx?.prUrl,
+      provider: ctx?.fixerProvider,
+      model: ctx?.fixerModel,
       removed,
     };
     if (e.state === "merged") {
@@ -184,6 +192,10 @@ export function collectReport(input: ReportInput): ReportData {
   const merged = rows.reduce((n, r) => n + r.merged, 0);
   const before = rows.reduce((n, r) => n + (r.before ?? 0), 0);
   const removedTotal = rows.reduce((n, r) => n + r.removed, 0);
+  const parkedCount = rows.reduce((n, r) => n + r.parked, 0);
+  const waitingCount = rows.reduce((n, r) => n + r.waitingForYou + r.waitingForReset, 0);
+  const queuedCount = rows.reduce((n, r) => n + r.queued, 0);
+  const attempted = merged + parkedCount + waitingCount + queuedCount;
   const pct = before > 0 ? Math.round((removedTotal / before) * 1000) / 10 : 0;
   const parkedN = parked.length;
   const verdict =
@@ -211,6 +223,19 @@ export function collectReport(input: ReportInput): ReportData {
     nightCycles: count("night.state"),
     heartbeats: count("night.heartbeat"),
     nightErrors: count("night.error"),
+    heartbeatCheck: (() => {
+      const starts = logs.filter((e) => e.event === "night.start" && typeof e.ts === "string").map((e) => Date.parse(e.ts as string));
+      const beats = logs.filter((e) => e.event === "night.heartbeat" && typeof e.ts === "string").map((e) => Date.parse(e.ts as string));
+      const anchor = Math.max(...beats, ...(starts.length > 0 ? [Math.max(...starts)] : []));
+      if (!Number.isFinite(anchor)) return { status: "none" as const, ageMinutes: null };
+      const ageMinutes = Math.max(0, Math.floor((input.now.getTime() - anchor) / 60_000));
+      return { status: ageMinutes > 20 ? "stale" as const : "ok" as const, ageMinutes };
+    })(),
+    attempted,
+    merged,
+    parkedCount,
+    waitingCount,
+    queuedCount,
     skippedForks: [...new Set(logs.filter((e) => e.event === "night.skip_fork").map((e) => String(e["repo"])))],
     selfAssessment,
   };
@@ -228,19 +253,21 @@ export function renderMarkdown(d: ReportData): string {
   if (d.repos.length === 0) L.push("| (no items in the ledger) | | | | | | | |");
   L.push("", "## Files ratcheted (emit proven identical)", "");
   if (d.ratcheted.length === 0) L.push("None.");
-  for (const r of d.ratcheted) L.push(`- \`${r.file}\` in ${r.repo}: ${r.removed} strict error${r.removed === 1 ? "" : "s"} removed, ${prLink(r)}`);
+  for (const r of d.ratcheted) L.push(`- \`${r.file}\` in ${r.repo}: ${r.removed} strict error${r.removed === 1 ? "" : "s"} removed, ${r.provider ?? "provider n/a"}/${r.model ?? "model n/a"}, ${prLink(r)}`);
   if (d.mergedUnproven > 0) L.push("", `${d.mergedUnproven} more merged without a recorded emit proof (merged by hand); they are not counted above.`);
   L.push("", "## PRs waiting for you", "");
   if (d.waiting.length === 0) L.push("None.");
-  for (const r of d.waiting) L.push(`- \`${r.file}\` in ${r.repo} (${r.state}): ${r.reason}, ${prLink(r)}`);
+  for (const r of d.waiting) L.push(`- \`${r.file}\` in ${r.repo} (${r.state}): ${r.reason}, ${r.provider ?? "provider n/a"}/${r.model ?? "model n/a"}, ${prLink(r)}`);
   L.push("", "## Parked items", "");
   if (d.parked.length === 0) L.push("None.");
-  for (const r of d.parked) L.push(`- \`${r.file}\` in ${r.repo}: **${r.code || "unknown"}**: ${r.reason}`);
+  for (const r of d.parked) L.push(`- \`${r.file}\` in ${r.repo}: **${r.code || "fixer_failed"}**: ${r.reason}, ${r.provider ?? "provider n/a"}/${r.model ?? "model n/a"}`);
   L.push("", "## Engine room", "");
   L.push(`- Tirion sessions: ${d.sessions}, usage ${usd(d.costUsd)} of which ${usd(d.coveredUsd)} covered by the plan`);
   L.push(`- Provider waits (usage limit or connection lost): ${d.providerWaits}`);
   L.push(`- Crash recoveries: ${d.crashRecoveries} stale runs taken back, ${d.resumes} workflows resumed from a checkpoint`);
   L.push(`- Night loop: ${d.nightCycles} cycles, ${d.heartbeats} heartbeats, ${d.nightErrors} errors`);
+  L.push(`- Heartbeat check: ${d.heartbeatCheck.status}${d.heartbeatCheck.ageMinutes === null ? "" : `, ${d.heartbeatCheck.ageMinutes} minutes since last heartbeat/start`}`);
+  L.push(`- Totals: ${d.attempted} attempted = ${d.merged} merged + ${d.parkedCount} parked + ${d.waitingCount} waiting + ${d.queuedCount} queued`);
   if (d.skippedForks.length > 0) L.push(`- Forks skipped (no Sonar project key yet): ${d.skippedForks.join(", ")}`);
   L.push("", `_Source: ledger, per-item records and run logs${d.since ? ` since ${d.since}` : ""}. Generated ${d.generatedAt}._`, "");
   return L.join("\n");
@@ -268,17 +295,19 @@ export function renderHtml(d: ReportData): string {
 <h2>At a glance</h2>
 <table><thead><tr><th>Repo</th><th>Strict errors before</th><th>after</th><th>Files ratcheted</th><th>Waiting for you</th><th>Parked</th><th>Queued</th><th>Waiting for reset</th></tr></thead><tbody>${table || '<tr><td colspan="8">No items in the ledger.</td></tr>'}</tbody></table>
 <h2>Files ratcheted (emit proven identical)</h2>
-${list(d.ratcheted, (r) => `<code>${esc(r.file)}</code> in ${esc(r.repo)}: ${r.removed} strict error${r.removed === 1 ? "" : "s"} removed, ${link(r)}`)}
+${list(d.ratcheted, (r) => `<code>${esc(r.file)}</code> in ${esc(r.repo)}: ${r.removed} strict error${r.removed === 1 ? "" : "s"} removed, ${esc(r.provider ?? "provider n/a")}/${esc(r.model ?? "model n/a")}, ${link(r)}`)}
 ${d.mergedUnproven > 0 ? `<p class="muted">${d.mergedUnproven} more merged without a recorded emit proof (merged by hand); not counted above.</p>` : ""}
 <h2>PRs waiting for you</h2>
-${list(d.waiting, (r) => `<code>${esc(r.file)}</code> in ${esc(r.repo)} (${esc(r.state)}): ${esc(r.reason)}, ${link(r)}`)}
+${list(d.waiting, (r) => `<code>${esc(r.file)}</code> in ${esc(r.repo)} (${esc(r.state)}): ${esc(r.reason)}, ${esc(r.provider ?? "provider n/a")}/${esc(r.model ?? "model n/a")}, ${link(r)}`)}
 <h2>Parked items</h2>
-${list(d.parked, (r) => `<code>${esc(r.file)}</code> in ${esc(r.repo)}: <span class="tag">${esc(r.code || "unknown")}</span> ${esc(r.reason)}`)}
+${list(d.parked, (r) => `<code>${esc(r.file)}</code> in ${esc(r.repo)}: <span class="tag">${esc(r.code || "fixer_failed")}</span> ${esc(r.reason)}, ${esc(r.provider ?? "provider n/a")}/${esc(r.model ?? "model n/a")}`)}
 <h2>Engine room</h2>
 <ul><li>Tirion sessions: ${d.sessions}, usage ${usd(d.costUsd)}, of which ${usd(d.coveredUsd)} covered by the plan</li>
 <li>Provider waits (usage limit or connection lost): ${d.providerWaits}</li>
 <li>Crash recoveries: ${d.crashRecoveries} stale runs taken back, ${d.resumes} workflows resumed from a checkpoint</li>
 <li>Night loop: ${d.nightCycles} cycles, ${d.heartbeats} heartbeats, ${d.nightErrors} errors</li>
+  <li>Heartbeat check: ${d.heartbeatCheck.status}${d.heartbeatCheck.ageMinutes === null ? "" : `, ${d.heartbeatCheck.ageMinutes} minutes since last heartbeat/start`}</li>
+  <li>Totals: ${d.attempted} attempted = ${d.merged} merged + ${d.parkedCount} parked + ${d.waitingCount} waiting + ${d.queuedCount} queued</li>
 ${d.skippedForks.length > 0 ? `<li>Forks skipped (no Sonar project key yet): ${esc(d.skippedForks.join(", "))}</li>` : ""}</ul>
 <p class="muted">Source: ledger, per-item records and run logs${d.since ? ` since ${esc(d.since)}` : ""}. Generated ${esc(d.generatedAt)}.</p>
 </body></html>

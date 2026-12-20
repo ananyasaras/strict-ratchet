@@ -52,6 +52,14 @@ describe("cli", () => {
     expect(r.lines).toEqual(["init-fork: PR https://x/pull/1"]);
     expect(seen[0]).toMatchObject({ owner: "me", sonarOrg: "org", sonarProjectKey: "key" });
   });
+  it("preflights run before invoking work and refuses on preflight failure", async () => {
+    let runCalled = false;
+    const bad: CliDeps = { ...deps(), env: { TIRION_SHELL_EXECUTION_LINEAGE: "active" }, preflight: async () => { throw new Error("detected an active Tirion session; run this from a normal terminal, not inside a Tirion session"); }, run: async () => { runCalled = true; return report("merged"); } };
+    const result = await call(["run", "--repo", "me/fork"], bad);
+    expect(result.code).toBe(1);
+    expect(result.lines[0]).toContain("run this from a normal terminal, not inside a Tirion session");
+    expect(runCalled).toBe(false);
+  });
   it("run exits 0 when merged, 3 when not, 0 when nothing to do", async () => {
     const argv = ["run", "--repo", "me/fork", "--max-items", "1"];
     expect((await call(argv, deps("merged"))).code).toBe(0);

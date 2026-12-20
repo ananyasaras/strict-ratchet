@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { realExec, type Exec } from "../src/exec.js";
-import { BANNED, buildTask, parseCost, CHECK_CMD, CHECK_SCRIPT, installCheck, parseTirionResult, tirionArgs, TirionLauncher, writeTask } from "../src/fixer.js";
+import { BANNED, buildTask, parseCost, CHECK_CMD, CHECK_SCRIPT, inTirionSession, installCheck, parseTirionResult, preflightTirion, tirionArgs, TirionLauncher, writeTask } from "../src/fixer.js";
 import { detectLint } from "../src/item/flow.js";
 import { GhError, GhOps } from "../src/gh.js";
 import { GitError, GitOps } from "../src/git.js";
@@ -197,6 +197,10 @@ describe("fixer", () => {
     expect(limit).toMatchObject({ status: "usage_limit", resetAt: "2026-12-20T05:00:00Z" });
     expect(parseTirionResult(1, JSON.stringify({ error: "rate limit", reset_at: "X" }), "").resetAt).toBe("X");
     expect(parseTirionResult(1, "", "quota exceeded")).toMatchObject({ status: "usage_limit", resetAt: undefined });
+    for (const detail of ["Read-only file system", "sandbox denied", "authentication required", "unknown model", "connection refused"]) {
+      expect(parseTirionResult(1, JSON.stringify({ error: detail }), "").status).toBe("environment_error");
+    }
+    expect(parseTirionResult(1, JSON.stringify({ error: "ordinary edit failure" }), "").status).toBe("failed");
   });
 });
 
@@ -235,6 +239,13 @@ describe("fixer task and retry", () => {
     writeFileSync(join(dir, "tsconfig.json"), "{ not json");
     expect(await run("clean.ts")).not.toBe(0);
     expect(git(dir, "status", "--porcelain")).not.toContain("ratchet");
+  });
+  it("detects Tirion host environment markers and wraps real preflight failures", async () => {
+    expect(inTirionSession({ TIRION_SHELL_EXECUTION_LINEAGE: "session" })).toBe(true);
+    expect(inTirionSession({ TIRION_BIN: "tirion" })).toBe(false);
+    const bad = new TirionLauncher(async () => ({ code: 1, stdout: "", stderr: "Read-only file system: ~/.tirion" }), "tirion");
+    await expect(preflightTirion({}, bad)).rejects.toThrow(/Read-only file system.*run this from a normal terminal, not inside a Tirion session/);
+    await expect(preflightTirion({ TIRION_SANDBOX: "1" }, bad)).rejects.toThrow(/detected an active Tirion session/);
   });
   it("reruns on exit 75 and stops once it succeeds", async () => {
     let n = 0;
