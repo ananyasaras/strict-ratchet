@@ -8,7 +8,8 @@ import { reportNow } from "./report.js";
 import { GhOps } from "./gh.js";
 import { plugWorker, runPlugTest } from "./plugtest.js";
 import { initFork, requeueItem, runFork, UsageError, type CommonOpts, type InitForkResult, type RunOpts, type RunReport } from "./commands.js";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
+import { PathError, resolveConfigFile, resolveStateDirIn } from "./safePath.js";
 import { parseEnv, PROJECT_ROOT, resolveStateDir } from "./config.js";
 import { realExec } from "./exec.js";
 import { RunLog, defaultLogPath } from "./log/runLog.js";
@@ -123,9 +124,9 @@ export async function main(argv: string[], out: (line: string) => void = console
       if (!Number.isFinite(hours) || hours <= 0 || hours > 24) throw new UsageError("--hours must be a number above 0 and at most 24");
       const maxItems = Number(values["max-items"] ?? DEFAULTS.maxItems);
       if (!Number.isInteger(maxItems) || maxItems < 1) throw new UsageError("--max-items must be a positive integer");
-      const cfgPath = resolve(PROJECT_ROOT, values.config ?? "repos.yaml");
-      if (!existsSync(cfgPath)) throw new UsageError(`config not found: ${cfgPath}`);
-      const stateDir = resolveStateDir(values["state-dir"]);
+      // Both paths are untrusted: each is validated on its own, before any read or write, and must stay inside the project.
+      const cfgPath = resolveConfigFile(PROJECT_ROOT, values.config ?? "repos.yaml");
+      const stateDir = resolveStateDirIn(PROJECT_ROOT, values["state-dir"] ?? "runs/state");
       const runsDir = join(PROJECT_ROOT, "runs");
       const opts: NightOpts = { forks: parseRepos(readFileSync(cfgPath, "utf8")), hours, stateDir, maxItems, heartbeatMs: DEFAULTS.heartbeatMs, harvestEveryMs: DEFAULTS.harvestEveryMs };
       const log = new RunLog(defaultLogPath(new Date(), runsDir));
@@ -158,7 +159,7 @@ export async function main(argv: string[], out: (line: string) => void = console
     }
   } catch (e) {
     out(`${cmd}: ${e instanceof Error ? e.message : String(e)}`);
-    return e instanceof UsageError || e instanceof ReposError ? 2 : 1;
+    return e instanceof UsageError || e instanceof ReposError || e instanceof PathError ? 2 : 1;
   }
   out(`${cmd}: not implemented`);
   return 0;
