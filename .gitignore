@@ -9,3 +9,5 @@ dist
 *.sqlite-journal
 .scannerwork
 runs/state
+demo/
+scout/

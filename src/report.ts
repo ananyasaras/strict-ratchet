@@ -18,7 +18,7 @@ export interface Row {
 
 export interface RepoRow {
   repo: string;
-  /** Strict-only total on the default branch from the ledger's recorded baseline (the night-start harvest), or null if none. */
+  /** Strict-only total on the default branch before the first proven merge, from the harvested baselines; null if none. */
   before: number | null;
   after: number | null;
   removed: number;
@@ -62,7 +62,7 @@ export interface ReportInput {
   stateDir: string;
   /** Directories holding run logs (`*.jsonl`). */
   logDirs: string[];
-  /** Only log events at or after this time are counted; the ledger is always read whole. */
+  /** Only log events at or after this time are counted; the ledger and its baselines are always read whole. */
   since?: Date;
   now: Date;
 }
@@ -136,12 +136,10 @@ export function collectReport(input: ReportInput): ReportData {
   let costUsd = 0;
   let coveredUsd = 0;
 
-  // "Before" is the harvested baseline of the repo's default branch: the first one in the report window, else the latest.
-  const baselineOf = (repo: string) => {
-    const mine = baselines.filter((b) => b.repo === repo);
-    const inWindow = input.since ? mine.filter((b) => Date.parse(b.at) >= (input.since as Date).getTime()) : mine;
-    return inWindow[0] ?? mine.at(-1);
-  };
+  // A repo's first and latest harvested strict-only totals, plus what proven merges removed outside that span: merges from
+  // before the first harvest raise "before", merges since the latest one lower "after".
+  const unmeasured = new Map<string, { early: number; late: number }>();
+  const baselinesOf = (repo: string) => baselines.filter((b) => b.repo === repo);
 
   for (const e of entries) {
     const row =
@@ -168,9 +166,12 @@ export function collectReport(input: ReportInput): ReportData {
     if (e.state === "merged") {
       row.merged += 1;
       if (ctx?.verify?.emitIdentical === true) {
-        const bl = baselineOf(e.repo);
-        // Only merges after the baseline was taken reduce it.
-        if (bl && (mergedAt.get(e.id) ?? "") >= bl.at) row.removed += removed;
+        const mine = baselinesOf(e.repo);
+        const u = unmeasured.get(e.repo) ?? { early: 0, late: 0 };
+        unmeasured.set(e.repo, u);
+        const at = mergedAt.get(e.id) ?? "";
+        if (at < (mine[0]?.at ?? "")) u.early += removed;
+        if (at >= (mine.at(-1)?.at ?? "")) u.late += removed;
         ratcheted.push(base);
       } else {
         mergedUnproven += 1;
@@ -187,8 +188,16 @@ export function collectReport(input: ReportInput): ReportData {
       row.queued += 1;
     }
   }
-  for (const r of repos.values()) r.before = baselineOf(r.repo)?.total ?? null;
-  for (const r of repos.values()) r.after = r.before === null ? null : Math.max(0, r.before - r.removed);
+  for (const r of repos.values()) {
+    const mine = baselinesOf(r.repo);
+    const first = mine[0];
+    const latest = mine.at(-1);
+    if (!first || !latest) continue;
+    const u = unmeasured.get(r.repo) ?? { early: 0, late: 0 };
+    r.before = first.total + u.early;
+    r.after = Math.max(0, latest.total - u.late);
+    r.removed = Math.max(0, r.before - r.after);
+  }
 
   const rows = [...repos.values()].sort((a, b) => a.repo.localeCompare(b.repo, "en"));
   const merged = rows.reduce((n, r) => n + r.merged, 0);
@@ -207,7 +216,7 @@ export function collectReport(input: ReportInput): ReportData {
       : parkedN > merged
         ? "low yield: more items parked than merged, the parked reasons are the work list"
         : "steady yield, every merged file has proven identical emit";
-  const selfAssessment = `Honest take: merged ${merged}, parked ${parkedCount}, waiting ${waitingCount}, still queued ${queuedCount} (tried ${triedThisRun} this run); ${removedTotal} of ${before} strict-only errors removed (${pct}%): ${verdict}.`;
+  const selfAssessment = `Honest take: merged ${merged}, parked ${parkedCount}, waiting ${waitingCount}, still queued ${queuedCount} (tried ${triedThisRun} this run); ${removedTotal} of ${before} strict-only errors removed since the first night (${pct}%): ${verdict}.`;
 
   return {
     generatedAt: input.now.toISOString(),

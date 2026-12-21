@@ -10,7 +10,21 @@ through them while you sleep: [Omega](https://github.com/future-agi/omega) coord
 progress, [Tirion](https://github.com/tirioncode/tirion) writes each fix, and nothing is merged unless the checks and
 the SonarQube quality gate pass.
 
-Built with Tirion, and only Tirion, for the WeMakeDevs **Night Shift** hackathon.
+Built for the WeMakeDevs **Night Shift** hackathon, mainly with Tirion. Claude Code was used for the morning report
+fix and the submission cleanup.
+
+## Results
+
+Measured on forks of two real TypeScript projects,
+[obsidian-linter](https://github.com/ananyasaras/obsidian-linter) and
+[express-openapi-validator](https://github.com/ananyasaras/express-openapi-validator), as of 21 December 2026:
+
+| Strict-only errors removed | Files fixed and merged | Parked with a reason |
+|---:|---:|---:|
+| 47 of 847 (5.5%) | 24 | 39 |
+
+Yield is low: more files were parked than merged, and the parked reasons are the work list. The full list, with a link
+to each pull request, is in the [latest morning report](runs/report-2026-12-21T19-13-55-688Z.md).
 
 ## How it works
 

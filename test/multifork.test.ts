@@ -1,7 +1,8 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { recordBaseline, runFork, type RunOpts } from "../src/commands.js";
 import type { Exec } from "../src/exec.js";
@@ -96,21 +97,40 @@ describe("two forks sharing one state dir and ledger", () => {
 });
 
 describe("baseline in the report", () => {
-  it("is the recorded night-start baseline, never the largest item seen, and counts only later merges", () => {
+  const now = new Date("2026-12-21T06:00:00Z");
+  const since = new Date("2026-12-20T00:00:00Z");
+
+  it("spans every night, from the first recorded baseline to the latest, whatever the log window", () => {
     const stateDir = mkdtempSync(join(tmpdir(), "bl-"));
     const l = new Ledger(join(stateDir, "ledger.sqlite"));
     l.addBaseline("me/one", 500, "2026-12-19T00:00:00.000Z");
     l.addBaseline("me/one", 420, "2026-12-20T22:00:00.000Z");
+    l.enqueue("me/one", "x.ts");
     l.close();
-    const early = collectReport({ stateDir, logDirs: [], since: new Date("2026-12-20T00:00:00Z"), now: new Date("2026-12-21T06:00:00Z") });
-    expect(early.repos).toEqual([]);
-    const l2 = new Ledger(join(stateDir, "ledger.sqlite"));
-    const e = l2.enqueue("me/one", "x.ts");
-    l2.close();
-    const d = collectReport({ stateDir, logDirs: [], since: new Date("2026-12-20T00:00:00Z"), now: new Date("2026-12-21T06:00:00Z") });
-    expect(d.repos[0]).toMatchObject({ before: 420, after: 420 });
-    const all = collectReport({ stateDir, logDirs: [], now: new Date("2026-12-21T06:00:00Z") });
-    expect(all.repos[0]?.before).toBe(500);
-    expect(e.state).toBe("queued");
+    const d = collectReport({ stateDir, logDirs: [], since, now });
+    expect(d.repos[0]).toMatchObject({ before: 500, after: 420, removed: 80 });
+    expect(d.selfAssessment).toContain("80 of 500 strict-only errors removed since the first night");
+  });
+
+  it("counts proven merges made before the first baseline and after the latest one", () => {
+    const stateDir = mkdtempSync(join(tmpdir(), "bl-"));
+    mkdirSync(join(stateDir, "items"), { recursive: true });
+    const l = new Ledger(join(stateDir, "ledger.sqlite"));
+    for (const [file, removed] of [["early.ts", 3], ["late.ts", 2]] as const) {
+      const e = l.enqueue("me/one", file);
+      for (const s of ["fixing", "patched", "pushed", "pr_open", "gate_pending", "merged"] as const) l.transition(e.id, s);
+      const verify = { totalBefore: 10, totalAfter: 10 - removed, emitIdentical: true };
+      writeFileSync(join(stateDir, "items", `${fileId("me/one", file)}.json`), JSON.stringify({ repo: "me/one", file, verify }));
+    }
+    // early.ts merged before the only baseline, late.ts after it: the merge times are rewritten to say so.
+    l.addBaseline("me/one", 100, "2026-12-20T00:00:00.000Z");
+    l.close();
+    const db = new DatabaseSync(join(stateDir, "ledger.sqlite"));
+    const stamp = db.prepare("UPDATE transitions SET at = ? WHERE item_id = (SELECT id FROM items WHERE file = ?)");
+    stamp.run("2026-12-19T00:00:00.000Z", "early.ts");
+    stamp.run("2026-12-21T00:00:00.000Z", "late.ts");
+    db.close();
+    const d = collectReport({ stateDir, logDirs: [], now });
+    expect(d.repos[0]).toMatchObject({ before: 103, after: 98, removed: 5 });
   });
 });
