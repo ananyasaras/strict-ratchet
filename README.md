@@ -10,7 +10,7 @@ through them while you sleep: [Omega](https://github.com/future-agi/omega) coord
 progress, [Tirion](https://github.com/tirioncode/tirion) writes each fix, and nothing is merged unless the checks and
 the SonarQube quality gate pass.
 
-Built for the WeMakeDevs **Night Shift** hackathon.
+Built with Tirion, and only Tirion, for the WeMakeDevs **Night Shift** hackathon.
 
 ## How it works
 
