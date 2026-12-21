@@ -3,6 +3,8 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
   test: {
     include: ["test/**/*.test.ts"],
+    // Each file runs the TypeScript compiler over fixture repos; many workers at once can exhaust memory.
+    maxWorkers: 3,
     testTimeout: 180_000,
     hookTimeout: 180_000,
     coverage: {
