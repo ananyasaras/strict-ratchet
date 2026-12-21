@@ -294,6 +294,21 @@ describe("morning report", () => {
     expect(md).toContain("Cost per merged file: $0.02; average lines changed per merged PR: 4");
     expect(renderHtml(d)).toContain("Lint parks by failing rule");
   });
+  it("builds the board after the report, and a board failure never fails the night", async () => {
+    const mk = (board: NightDeps["board"]) => {
+      const k = clock();
+      const log = new RunLog(join(tmp(), "n.jsonl"));
+      const deps: NightDeps = { now: k.now, sleep: k.sleep, runFork: async () => report([]), syncFork: async () => "up_to_date", ...(board ? { board } : {}) };
+      return { log, run: () => nightWithReport({ ...base(tmp()), hours: 0.05, forks: [{ repo: REPO, sonarOrg: "o", sonarProject: "k", providerProfile: "chatgpt" }] }, deps, log, tmp()) };
+    };
+    const good = mk(async () => "/x/board.html");
+    expect((await good.run()).at(-1)).toBe("board: /x/board.html");
+    const bad = mk(async () => { throw new Error("no dist"); });
+    const lines = await bad.run();
+    expect(lines.some((l) => l.startsWith("board:"))).toBe(false);
+    expect(lines[1]).toMatch(/^report: /);
+    expect(readFileSync(bad.log.path, "utf8")).toContain('"night.board_failed"');
+  });
   it("is honest when there is nothing", () => {
     const d = collectReport({ stateDir: tmp(), logDirs: [], now: new Date("2026-12-21T06:00:00Z") });
     expect(d.repos).toEqual([]);

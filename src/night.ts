@@ -22,6 +22,8 @@ export interface NightDeps {
   /** Records the fork's baseline (strict-only total on its default branch) in the ledger. */
   baseline?(opts: RunOpts, log: RunLog): Promise<number>;
   preflight?(providerProfiles: string[]): Promise<void>;
+  /** Builds the HTML board after the report and returns its path. A failure is logged and never fails the night. */
+  board?(stateDir: string, runsDir: string): Promise<string>;
   /** Starts a periodic callback independently of the work loop and returns its cancellation function. */
   startHeartbeat?(callback: () => void, intervalMs: number): () => void;
   now(): Date;
@@ -174,5 +176,15 @@ export async function nightWithReport(opts: NightOpts, deps: NightDeps, log: Run
   );
   log.append("night.report", paths);
   const states = Object.entries(sum.states).map(([r, s]) => `${r}=${s}`).join(" ");
-  return [`night: ${sum.cycles} cycles${states ? `, ${states}` : ""}${sum.skipped.length > 0 ? `, skipped ${sum.skipped.join(", ")}` : ""}`, `report: ${paths.md}`, `report: ${paths.html}`];
+  const lines = [`night: ${sum.cycles} cycles${states ? `, ${states}` : ""}${sum.skipped.length > 0 ? `, skipped ${sum.skipped.join(", ")}` : ""}`, `report: ${paths.md}`, `report: ${paths.html}`];
+  if (deps.board) {
+    try {
+      const board = await deps.board(opts.stateDir, runsDir);
+      log.append("night.board", { path: board });
+      lines.push(`board: ${board}`);
+    } catch (e) {
+      log.append("night.board_failed", { error: e instanceof Error ? e.message : String(e) });
+    }
+  }
+  return lines;
 }

@@ -55,6 +55,10 @@ function defaultDeps(): CliDeps {
           preflight: async (profiles) => {
             for (const profile of profiles) await preflightTirion({ ...fileEnv, ...process.env }, new TirionLauncher(realExec, profile));
           },
+          board: async (stateDir, runsDir) => {
+            const mod = (await import(pathToFileURL(join(PROJECT_ROOT, "ui", "board.mjs")).href)) as { buildBoard(o: { stateDir: string; runsDir: string }): string };
+            return mod.buildBoard({ stateDir, runsDir });
+          },
           now: () => new Date(),
           sleep: (ms) => new Promise<void>((r) => setTimeout(r, ms)),
         },
