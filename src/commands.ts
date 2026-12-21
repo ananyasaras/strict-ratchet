@@ -13,7 +13,7 @@ import { RunRecorder } from "./omega/runRecorder.js";
 import { runTriagePipeline } from "./omega/pipeline.js";
 import { openQueue } from "./omega/queue.js";
 import { SonarClient } from "./sonar.js";
-import { OllamaClassifier, type Classifier } from "./triage/classifier.js";
+import { createTriageClassifier, type Classifier } from "./triage/classifier.js";
 import { createOmega } from "@future-agi/omega-core";
 import { FileDurableRunStore } from "@future-agi/omega-core";
 
@@ -273,7 +273,7 @@ export async function runFork(opts: RunOpts, deps: RunDeps, log?: RunLog): Promi
   const queue = openQueue(join(opts.stateDir, "queue.jsonl"));
   const result = harvestRepo(fork.nameWithOwner, resolve(repoDir));
   runLog.append("harvest.done", { repo: fork.nameWithOwner, items: result.items.length });
-  await runTriagePipeline([result], { ledger, queue, log: runLog, classifier: deps.classifier ?? new OllamaClassifier() });
+  await runTriagePipeline([result], { ledger, queue, log: runLog, classifier: deps.classifier ?? (await createTriageClassifier(runLog)) });
 
   // Omega encrypts its run store with a key file; keep it inside the (gitignored) state dir, not in $HOME.
   process.env["OMEGA_HOME"] ??= join(resolve(opts.stateDir), "omega");

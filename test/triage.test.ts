@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { OLLAMA_MODEL, OllamaClassifier, type FetchLike } from "../src/triage/classifier.js";
+import type { RunLog } from "../src/log/runLog.js";
+import { createTriageClassifier, OLLAMA_MODEL, OmegaClassifier, ollamaAsk, parseAnswer, resetTriageClassifier } from "../src/triage/classifier.js";
 import { applyRules } from "../src/triage/rules.js";
 
 const item = (file: string, strictErrors = 1) => ({ fileId: "x", repo: "r", file, strictErrors });
@@ -30,29 +31,52 @@ describe("applyRules", () => {
   });
 });
 
-describe("OllamaClassifier", () => {
-  const reply = (content: string, ok = true): FetchLike => async () => ({ ok, json: async () => ({ message: { content } }) });
+describe("OmegaClassifier", () => {
   it("parses fix and park, ignoring think blocks", async () => {
-    expect(await new OllamaClassifier("http://x", reply("fix")).classify("p")).toBe("fix");
-    expect(await new OllamaClassifier("http://x", reply("<think>hmm</think>\nFix")).classify("p")).toBe("fix");
-    expect(await new OllamaClassifier("http://x", reply("park")).classify("p")).toBe("park");
+    expect(await new OmegaClassifier(async () => "fix").classify("p")).toBe("fix");
+    expect(await new OmegaClassifier(async () => "<think>hmm</think>\nFix").classify("p")).toBe("fix");
+    expect(await new OmegaClassifier(async () => "park").classify("p")).toBe("park");
+    expect(parseAnswer("")).toBe("park");
   });
-  it("parks on http errors, empty replies and network failures", async () => {
-    expect(await new OllamaClassifier("http://x", reply("fix", false)).classify("p")).toBe("park");
-    expect(await new OllamaClassifier("http://x", async () => ({ ok: true, json: async () => ({}) })).classify("p")).toBe("park");
-    const boom: FetchLike = async () => {
-      throw new Error("down");
-    };
-    expect(await new OllamaClassifier("http://x", boom).classify("p")).toBe("park");
+  it("parks when the model fails", async () => {
+    expect(await new OmegaClassifier(async () => { throw new Error("down"); }).classify("p")).toBe("park");
   });
-  it("sends qwen3:4b to the chat endpoint", async () => {
-    let seen: { url: string; body: string } | undefined;
-    const spy: FetchLike = async (url, init) => {
-      seen = { url, body: init.body };
-      return { ok: true, json: async () => ({ message: { content: "fix" } }) };
-    };
-    await new OllamaClassifier("http://h:1", spy).classify("p");
-    expect(seen?.url).toBe("http://h:1/api/chat");
-    expect((JSON.parse(seen?.body ?? "{}") as { model: string }).model).toBe(OLLAMA_MODEL);
+  it("asks Omega's chat model layer for qwen3:4b on the OpenAI-compatible endpoint", async () => {
+    const seen: { url: string; body: string }[] = [];
+    const real = globalThis.fetch;
+    globalThis.fetch = (async (url: unknown, init?: { body?: unknown }) => {
+      seen.push({ url: String(url), body: String(init?.body ?? "") });
+      const chunk = { id: "1", object: "chat.completion.chunk", model: OLLAMA_MODEL, choices: [{ index: 0, delta: { role: "assistant", content: "fix" }, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } };
+      return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, { status: 200, headers: { "content-type": "text/event-stream" } });
+    }) as typeof fetch;
+    try {
+      expect(await ollamaAsk("http://h:1")("is it ok?")).toBe("fix");
+    } finally {
+      globalThis.fetch = real;
+    }
+    expect(seen[0]?.url).toBe("http://h:1/v1/chat/completions");
+    expect((JSON.parse(seen[0]?.body ?? "{}") as { model: string }).model).toBe(OLLAMA_MODEL);
+  });
+});
+
+describe("createTriageClassifier", () => {
+  const log = () => { const events: string[] = []; return { events, log: { append: (e: string) => { events.push(e); return {}; } } as unknown as RunLog }; };
+  it("falls back to the fixer, once, when Ollama is down", async () => {
+    resetTriageClassifier();
+    const l = log();
+    const down = (async () => { throw new Error("refused"); }) as typeof fetch;
+    const c = await createTriageClassifier(l.log, "http://down:1", down);
+    expect(await c.classify("p")).toBe("fix");
+    expect(await createTriageClassifier(l.log, "http://down:1", down)).toBe(c);
+    expect(l.events).toEqual(["triage.model_down"]);
+  });
+  it("uses the model when Ollama answers", async () => {
+    resetTriageClassifier();
+    const l = log();
+    const up = (async () => new Response("{}", { status: 200 })) as typeof fetch;
+    const c = await createTriageClassifier(l.log, "http://up:1", up);
+    expect(c).toBeInstanceOf(OmegaClassifier);
+    expect(l.events).toEqual(["triage.model_up"]);
+    resetTriageClassifier();
   });
 });

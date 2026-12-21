@@ -19,7 +19,8 @@ export interface HandoffResult {
 }
 
 /**
- * Harvester -> Triage handoff through the real `omega_handoff` tool. Models are scripted functions (no network).
+ * Harvester -> Triage handoff through the real `omega_handoff` tool. Routing is deterministic (scripted functions, no
+ * network); the one model answer, for unclear files, comes from the real Omega agent in triage/classifier.ts.
  * Triage hands risky items to the `human_review` route, which is gated by `handoffPolicies.requireApproval`;
  * the approval handler holds it back, so the item ends as a pr_for_human candidate.
  */
