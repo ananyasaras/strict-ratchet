@@ -72,6 +72,8 @@ export interface InitForkResult {
  * The ratchet check, as a shell script. It is rendered verbatim into the workflow's step and run unchanged by
  * init-fork (with RATCHET_COUNT_ONLY=1) to compute the baseline, so CI and baseline always use the same command.
  * Strict-only errors = (tsc --strict errors) - (tsc errors under the repo's own config), .github/ excluded.
+ * The limit is the lower of the committed seed and the count at HEAD^1 (a PR's base, or the previous commit on
+ * push), so item PRs never edit a shared baseline file and cannot conflict over it.
  */
 export const RATCHET_SCRIPT = [
   `count() { npx --no-install tsc --noEmit --pretty false "$@" | grep 'error TS' | grep -vc '^\\.github/' || true; }`,
@@ -81,6 +83,16 @@ export const RATCHET_SCRIPT = [
   `if [ "$only" -lt 0 ]; then only=0; fi`,
   `if [ "\${RATCHET_COUNT_ONLY:-}" = 1 ]; then echo "$only"; exit 0; fi`,
   `baseline=$(sed -E 's/.*"total": *([0-9]+).*/\\1/' .github/ratchet-baseline.json)`,
+  `if git rev-parse -q --verify HEAD^1 >/dev/null 2>&1; then`,
+  `  tmp=$(mktemp -d)`,
+  `  git worktree add -q --detach "$tmp/parent" HEAD^1`,
+  `  ln -s "$PWD/node_modules" "$tmp/parent/node_modules"`,
+  `  parent=$(cd "$tmp/parent" && echo $(( $(count --strict) - $(count) )))`,
+  `  git worktree remove --force "$tmp/parent"`,
+  `  rm -rf "$tmp"`,
+  `  if [ "$parent" -lt 0 ]; then parent=0; fi`,
+  `  if [ "$parent" -lt "$baseline" ]; then baseline=$parent; fi`,
+  `fi`,
   `echo "strict-only errors: $only (baseline $baseline)"`,
   `if [ "$only" -gt "$baseline" ]; then echo "Ratchet check failed: strict-only errors rose." >&2; exit 1; fi`,
 ].join("\n");

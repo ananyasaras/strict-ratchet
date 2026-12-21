@@ -174,28 +174,6 @@ export function detectCmds(worktree: string): { build: string[] | undefined; tes
   }
 }
 
-const BASELINE = ".github/ratchet-baseline.json";
-
-/**
- * Lowers the fork's ratchet baseline by the strict errors this fix removed, inside the fix's own PR, so merging
- * the PR tightens the ratchet. Computed from the base branch's file, so a re-run never subtracts twice.
- */
-async function tightenBaseline(d: FlowDeps, ctx: ItemCtx, baseRef: string): Promise<boolean> {
-  const v = ctx.verify;
-  if (!v) return false;
-  try {
-    const cur = (JSON.parse(await d.git.show(ctx.worktree, baseRef, BASELINE)) as { total?: number }).total;
-    const delta = v.totalBefore - v.totalAfter;
-    if (typeof cur !== "number" || !Number.isInteger(cur) || delta <= 0) return false;
-    const next = Math.max(0, cur - delta);
-    writeFileSync(join(ctx.worktree, BASELINE), JSON.stringify({ total: next }) + "\n");
-    d.log.append("baseline.tightened", { fileId: ctx.fileId, from: cur, to: next });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 /**
  * Start-of-run reconciliation with GitHub. An item whose PR is already merged becomes `merged` (no new PR, no
  * rework). An open PR is re-polled and merged when every check and the gate are green, the emit is identical and
@@ -468,10 +446,7 @@ async function runWorkflow(item: HarvestItem, ctx: ItemCtx, d: FlowDeps, save: (
 
   const publish = step("publish", async () => {
     const msg = `Strict: make ${ctx.file} strict-clean (type-only)`;
-    const files = [ctx.file];
-    const tightened = await tightenBaseline(d, ctx, baseRef);
-    if (tightened) files.push(BASELINE);
-    await d.git.commitFile(ctx.worktree, files, msg);
+    await d.git.commitFile(ctx.worktree, ctx.file, msg);
     advance("pushed");
     const pushed = await d.git.push(ctx.worktree, ctx.branch);
     d.log.append("git.push", { fileId: ctx.fileId, branch: ctx.branch, pushed });

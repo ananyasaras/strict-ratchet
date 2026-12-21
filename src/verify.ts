@@ -192,6 +192,8 @@ export async function verify(v: VerifyInput): Promise<VerifyResult> {
   const lintOutput = [typecheck.out, lint.out].filter((x) => x !== "").join("\n\n");
   const reasons: string[] = [];
   if (!fileClean) reasons.push("file still has strict errors");
+  // Only the target is committed, so a check that passed with other edits present proves nothing about the PR.
+  if (!onlyTargetFile) reasons.push(`changed other files: ${v.changedFiles.filter((f) => f !== v.file).join(", ")}`);
   if (!elsewhereNotUp) reasons.push("strict errors rose elsewhere");
   if (!buildOk) reasons.push("build failed");
   else if (!testsOk) reasons.push("tests failed");

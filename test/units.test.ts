@@ -410,7 +410,7 @@ describe("verify", () => {
     writeFileSync(join(dir, "a.ts"), "export function f(a: number) { return a; }\nlet q: any;\n");
     expect((await run({ diff: "@@ -1,0 +2,1 @@\n+let q: any;" })).reasons).toContain("banned pattern: any");
     writeFileSync(join(dir, "a.ts"), FIXED);
-    expect((await run({ changedFiles: ["a.ts", "b.ts"] })).onlyTargetFile).toBe(false);
+    expect((await run({ changedFiles: ["a.ts", "b.ts"] })).reasons).toEqual(["changed other files: b.ts"]);
     writeFileSync(join(dir, "b.ts"), "export const b = (x) => x;\n");
     expect((await run({})).reasons).toEqual(["strict errors rose elsewhere"]);
   });

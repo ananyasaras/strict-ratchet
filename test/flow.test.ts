@@ -16,7 +16,7 @@ import { Ledger } from "../src/ledger/ledger.js";
 import { RunLog } from "../src/log/runLog.js";
 import { RunRecorder } from "../src/omega/runRecorder.js";
 import { SonarClient } from "../src/sonar.js";
-import { fakeExec, fixAndReport, FIXED, forkInfo, makeOrigin, ok, SRC, type FakeOpts } from "./env.js";
+import { fakeExec, fixAndReport, FIXED, forkInfo, git, makeOrigin, ok, SRC, type FakeOpts } from "./env.js";
 
 const gateFetch = (status: string) => async () => ({ ok: true, status: 200, json: async () => ({ projectStatus: { status } }) });
 const item = { fileId: fileId("me/fork", "a.ts"), repo: "me/fork", file: "a.ts", strictErrors: 1 };
@@ -182,12 +182,19 @@ describe("per-item workflow", () => {
     expect(s.fake.state.merged).toBe(false);
   });
 
-  it("tightens the baseline inside the fix PR by the errors removed", async () => {
+  it("publishes only the target file, leaving the shared baseline alone", async () => {
     const s = await setup({}, "OK", undefined, undefined, { ".github/ratchet-baseline.json": '{"total":5}\n' });
     const out = await processItem(item, s.deps);
     expect(out.stop?.kind).toBe("merged");
-    const b = execFileSync("git", ["-C", s.origin.bare, "show", `ratchet/${item.fileId}:.github/ratchet-baseline.json`]).toString();
-    expect(JSON.parse(b)).toEqual({ total: 4 });
+    const changed = execFileSync("git", ["-C", s.origin.bare, "diff", "--name-only", "main", `ratchet/${item.fileId}`]).toString();
+    expect(changed).toBe("a.ts\n");
+  });
+
+  it("parks a fix that also edits another file, without opening a PR", async () => {
+    const s = await setup({ tirion: (cwd) => (writeFileSync(join(cwd, "types.ts"), "export type T = 1;\n"), fixAndReport(cwd)) }, "OK");
+    const out = await processItem(item, s.deps);
+    expect(out.stop).toMatchObject({ kind: "parked", reason: expect.stringContaining("changed other files: types.ts") });
+    expect(s.fake.state.created).toBe(false);
   });
 
   /** An item whose PR exists, parked at `state`, with the verify result a finished item would carry. */
@@ -442,6 +449,35 @@ describe("commands", () => {
     expect(run()).toBe("strict-only errors: 1 (baseline 1)\n");
     writeFileSync(join(dir, ".github", "ratchet-baseline.json"), JSON.stringify({ total: 0 }));
     expect(() => run()).toThrow();
+  });
+
+  it("merges multiple outstanding item PRs without conflicts and still rejects a regression", () => {
+    const origin = makeOrigin({}, {
+      ".github/ratchet-baseline.json": '{"total":2}\n',
+      "b.ts": "export function g(b) { return b; }\n",
+    });
+    const work = join(origin.root, "work");
+    symlinkSync(join(PROJECT_ROOT, "node_modules"), join(work, "node_modules"));
+    git(work, "switch", "-c", "ratchet/a");
+    writeFileSync(join(work, "a.ts"), FIXED);
+    git(work, "add", "a.ts");
+    git(work, "commit", "-q", "-m", "item a");
+
+    git(work, "switch", "main");
+    git(work, "switch", "-c", "ratchet/b");
+    writeFileSync(join(work, "b.ts"), "export function g(b: number) { return b; }\n");
+    git(work, "add", "b.ts");
+    git(work, "commit", "-q", "-m", "item b");
+
+    git(work, "switch", "main");
+    git(work, "merge", "--no-ff", "--no-edit", "ratchet/a");
+    git(work, "merge", "--no-ff", "--no-edit", "ratchet/b");
+    const run = () => execFileSync("bash", ["-c", RATCHET_SCRIPT], { cwd: work }).toString();
+    expect(run()).toBe("strict-only errors: 0 (baseline 1)\n");
+    // Reintroducing an error is still under the seed of 2, but above the parent's count of 0.
+    writeFileSync(join(work, "a.ts"), SRC);
+    git(work, "commit", "-q", "-am", "regression");
+    expect(run).toThrow();
   });
 
   it("renders the same script into the workflow, with no linted JS added", async () => {
