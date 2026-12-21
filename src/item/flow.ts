@@ -68,6 +68,8 @@ export interface ItemCtx {
   coveredMicros?: number;
   /** The file's strict errors before the first attempt; a retry's worktree no longer shows them. */
   diags?: ReturnType<typeof analyzeStrict>["diags"];
+  /** Added plus removed lines in the verified diff. */
+  linesChanged?: number;
   /** Emitted-JS diff from a failed verify; sent to the single retry. */
   emitDiff?: string;
   /** Lint/typecheck output from a failed verify; sent to the single retry. */
@@ -443,12 +445,13 @@ async function runWorkflow(item: HarvestItem, ctx: ItemCtx, d: FlowDeps, save: (
       return;
     }
     const cmds = detectCmds(ctx.worktree);
+    const diff = await d.git.diff(ctx.worktree, baseRef);
     const v = await verify({
       worktree: ctx.worktree,
       file: ctx.file,
       before: ctx.before as Snapshot,
       originalSource: ctx.originalSource ?? "",
-      diff: await d.git.diff(ctx.worktree, baseRef),
+      diff,
       changedFiles: await d.git.changedFiles(ctx.worktree, baseRef),
       buildCmd: cmds.build,
       testCmd: cmds.test,
@@ -463,6 +466,7 @@ async function runWorkflow(item: HarvestItem, ctx: ItemCtx, d: FlowDeps, save: (
       return;
     }
     ctx.verify = v;
+    ctx.linesChanged = diff.split("\n").filter((l) => /^[+-](?![+-]{2} )/.test(l)).length;
     d.log.append("verify.result", { fileId: ctx.fileId, ok: v.ok, reasons: v.reasons, totalBefore: v.totalBefore, totalAfter: v.totalAfter, lintOk: v.lintOk, assertions: v.assertions });
     // Emit changes and the repo's own lint are fixable verdicts, once: the retry shows Tirion the evidence.
     const fixable = v.reasons.length > 0 && v.reasons.every((r) => r === "transpiled JS differs" || r === "lint failed" || r.startsWith("banned pattern"));

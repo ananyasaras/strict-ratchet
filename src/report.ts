@@ -14,6 +14,8 @@ export interface Row {
   provider: string | undefined;
   model: string | undefined;
   removed: number;
+  /** The eslint rules or TypeScript codes that failed a lint park. */
+  rules?: string[];
 }
 
 export interface RepoRow {
@@ -56,6 +58,14 @@ export interface ReportData {
   queuedCount: number;
   skippedForks: string[];
   selfAssessment: string;
+  /** Parked items that never reached the fixer. */
+  triageParkedCount: number;
+  /** Lint parks grouped by the rule that failed, most frequent first. */
+  lintByRule: { rule: string; count: number }[];
+  /** Usage cost over merged files that have a record; null when there are none. */
+  costPerMergedUsd: number | null;
+  /** Added plus removed lines per merged PR, over merged files that recorded it; null when none did. */
+  avgLinesPerMerged: number | null;
 }
 
 export interface ReportInput {
@@ -97,6 +107,18 @@ function readLogs(dirs: string[], since: Date | undefined): LogEvent[] {
 
 const firstLine = (s: string | undefined, fallback: string): string => ((s ?? "").split("\n")[0] || fallback).slice(0, 220);
 
+/** eslint rule names and TypeScript codes that failed, from a verify park's saved output. */
+export function failedRules(text: string): string[] {
+  const rules = new Set<string>();
+  for (const line of text.split("\n")) {
+    const lint = /^\s*\d+:\d+\s+error\s+.*?\s{2,}(\S+)\s*$/.exec(line);
+    if (lint?.[1]) rules.add(lint[1]);
+    const ts = /\berror (TS\d+)\b/.exec(line);
+    if (ts?.[1]) rules.add(`tsc ${ts[1]}`);
+  }
+  return [...rules];
+}
+
 function readCtx(stateDir: string, repo: string, file: string): ItemCtx | undefined {
   const p = join(stateDir, "items", `${fileId(repo, file)}.json`);
   if (!existsSync(p)) return undefined;
@@ -125,6 +147,7 @@ export function collectReport(input: ReportInput): ReportData {
     }
   })();
   const logs = readLogs(input.logDirs, input.since);
+  const everTried = new Set(readLogs(input.logDirs, undefined).filter((e) => e.event === "fixer.start").map((e) => String(e["fileId"])));
   const count = (name: string) => logs.filter((e) => e.event === name).length;
 
   const repos = new Map<string, RepoRow>();
@@ -135,6 +158,10 @@ export function collectReport(input: ReportInput): ReportData {
   let sessions = 0;
   let costUsd = 0;
   let coveredUsd = 0;
+  let mergedCost = 0;
+  let mergedWithCtx = 0;
+  const mergedLines: number[] = [];
+  const lintCounts = new Map<string, number>();
 
   // A repo's first and latest harvested strict-only totals, plus what proven merges removed outside that span: merges from
   // before the first harvest raise "before", merges since the latest one lower "after".
@@ -156,7 +183,7 @@ export function collectReport(input: ReportInput): ReportData {
       repo: e.repo,
       file: e.file,
       state: e.state,
-      code: ctx?.stop?.code ?? (e.state === "parked" ? "fixer_failed" : e.state === "pr_for_human" ? "manual_review" : ""),
+      code: ctx?.stop?.code ?? (e.state === "parked" ? (everTried.has(fileId(e.repo, e.file)) || (ctx?.sessions?.length ?? 0) > 0 ? "fixer_failed" : "triage_parked") : e.state === "pr_for_human" ? "manual_review" : ""),
       reason: firstLine(ctx?.stop?.reason, e.state),
       pr: ctx?.prUrl,
       provider: ctx?.fixerProvider,
@@ -165,6 +192,11 @@ export function collectReport(input: ReportInput): ReportData {
     };
     if (e.state === "merged") {
       row.merged += 1;
+      if (ctx) {
+        mergedWithCtx += 1;
+        mergedCost += ctx.costUsd ?? 0;
+        if (typeof ctx.linesChanged === "number") mergedLines.push(ctx.linesChanged);
+      }
       if (ctx?.verify?.emitIdentical === true) {
         const mine = baselinesOf(e.repo);
         const u = unmeasured.get(e.repo) ?? { early: 0, late: 0 };
@@ -181,7 +213,9 @@ export function collectReport(input: ReportInput): ReportData {
       waiting.push({ ...base, reason: `${base.code ? `${base.code}: ` : ""}${base.reason}` });
     } else if (e.state === "parked") {
       row.parked += 1;
-      parked.push(base);
+      const rules = base.code === "strict_lint_conflict" ? failedRules(`${ctx?.lintOutput ?? ""}\n${ctx?.stop?.reason ?? ""}`) : [];
+      for (const r of rules) lintCounts.set(r, (lintCounts.get(r) ?? 0) + 1);
+      parked.push(rules.length > 0 ? { ...base, rules } : base);
     } else if (e.state === "waiting_for_reset") {
       row.waitingForReset += 1;
     } else {
@@ -265,6 +299,10 @@ export function collectReport(input: ReportInput): ReportData {
     queuedCount,
     skippedForks: [...new Set(logs.filter((e) => e.event === "night.skip_fork").map((e) => String(e["repo"])))],
     selfAssessment,
+    triageParkedCount: parked.filter((r) => r.code === "triage_parked").length,
+    lintByRule: [...lintCounts].map(([rule, count]) => ({ rule, count })).sort((a, b) => b.count - a.count || a.rule.localeCompare(b.rule, "en")),
+    costPerMergedUsd: mergedWithCtx > 0 ? Math.round((mergedCost / mergedWithCtx) * 1e6) / 1e6 : null,
+    avgLinesPerMerged: mergedLines.length > 0 ? Math.round((mergedLines.reduce((a, b) => a + b, 0) / mergedLines.length) * 10) / 10 : null,
   };
 }
 
@@ -287,9 +325,15 @@ export function renderMarkdown(d: ReportData): string {
   for (const r of d.waiting) L.push(`- \`${r.file}\` in ${r.repo} (${r.state}): ${r.reason}, ${r.provider ?? "provider n/a"}/${r.model ?? "model n/a"}, ${prLink(r)}`);
   L.push("", "## Parked items", "");
   if (d.parked.length === 0) L.push("None.");
-  for (const r of d.parked) L.push(`- \`${r.file}\` in ${r.repo}: **${r.code || "fixer_failed"}**: ${r.reason}, ${r.provider ?? "provider n/a"}/${r.model ?? "model n/a"}`);
+  for (const r of d.parked) L.push(`- \`${r.file}\` in ${r.repo}: **${r.code || "fixer_failed"}**${r.rules ? ` (${r.rules.join(", ")})` : ""}: ${r.reason}, ${r.provider ?? "provider n/a"}/${r.model ?? "model n/a"}`);
+  if (d.triageParkedCount > 0) L.push("", `${d.triageParkedCount} parked file${d.triageParkedCount === 1 ? " was" : "s were"} never attempted (\`triage_parked\`).`);
+  if (d.lintByRule.length > 0) {
+    L.push("", "### Lint parks by failing rule", "");
+    for (const r of d.lintByRule) L.push(`- \`${r.rule}\`: ${r.count}`);
+  }
   L.push("", "## Engine room", "");
   L.push(`- Tirion sessions: ${d.sessions}, usage ${usd(d.costUsd)} of which ${usd(d.coveredUsd)} covered by the plan`);
+  L.push(`- Cost per merged file: ${d.costPerMergedUsd === null ? "n/a" : usd(d.costPerMergedUsd)}; average lines changed per merged PR: ${d.avgLinesPerMerged ?? "n/a"}`);
   L.push(`- Provider waits (usage limit or connection lost): ${d.providerWaits}`);
   L.push(`- Crash recoveries: ${d.crashRecoveries} stale runs taken back, ${d.resumes} workflows resumed from a checkpoint`);
   L.push(`- Night loop: ${d.nightCycles} cycles, ${d.nightErrors} errors`);
@@ -327,9 +371,10 @@ ${d.mergedUnproven > 0 ? `<p class="muted">${d.mergedUnproven} more merged witho
 <h2>PRs waiting for you</h2>
 ${list(d.waiting, (r) => `<code>${esc(r.file)}</code> in ${esc(r.repo)} (${esc(r.state)}): ${esc(r.reason)}, ${esc(r.provider ?? "provider n/a")}/${esc(r.model ?? "model n/a")}, ${link(r)}`)}
 <h2>Parked items</h2>
-${list(d.parked, (r) => `<code>${esc(r.file)}</code> in ${esc(r.repo)}: <span class="tag">${esc(r.code || "fixer_failed")}</span> ${esc(r.reason)}, ${esc(r.provider ?? "provider n/a")}/${esc(r.model ?? "model n/a")}`)}
+${list(d.parked, (r) => `<code>${esc(r.file)}</code> in ${esc(r.repo)}: <span class="tag">${esc(r.code || "fixer_failed")}</span>${r.rules ? ` <code>${esc(r.rules.join(", "))}</code>` : ""} ${esc(r.reason)}, ${esc(r.provider ?? "provider n/a")}/${esc(r.model ?? "model n/a")}`)}
+${d.lintByRule.length > 0 ? `<h3>Lint parks by failing rule</h3><ul>${d.lintByRule.map((r) => `<li><code>${esc(r.rule)}</code>: ${r.count}</li>`).join("")}</ul>` : ""}
 <h2>Engine room</h2>
-<ul><li>Tirion sessions: ${d.sessions}, usage ${usd(d.costUsd)}, of which ${usd(d.coveredUsd)} covered by the plan</li>
+<ul><li>Cost per merged file: ${d.costPerMergedUsd === null ? "n/a" : usd(d.costPerMergedUsd)}; average lines changed per merged PR: ${d.avgLinesPerMerged ?? "n/a"}</li><li>Tirion sessions: ${d.sessions}, usage ${usd(d.costUsd)}, of which ${usd(d.coveredUsd)} covered by the plan</li>
 <li>Provider waits (usage limit or connection lost): ${d.providerWaits}</li>
 <li>Crash recoveries: ${d.crashRecoveries} stale runs taken back, ${d.resumes} workflows resumed from a checkpoint</li>
 <li>Night loop: ${d.nightCycles} cycles, ${d.nightErrors} errors</li>

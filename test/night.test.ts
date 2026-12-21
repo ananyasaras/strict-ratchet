@@ -272,6 +272,28 @@ describe("morning report", () => {
     expect(html).toContain('<a href="https://x/pull/1">PR</a>');
     expect(html).not.toContain("<b>");
   });
+  it("names never-attempted parks, groups lint parks by rule, and reports cost and size per merged file", () => {
+    const stateDir = tmp();
+    const l = new Ledger(join(stateDir, "ledger.sqlite"));
+    const park = (f: string) => { const e = l.enqueue(REPO, f); l.transition(e.id, "parked"); };
+    park("never.ts");
+    const lint = l.enqueue(REPO, "lint.ts"); l.transition(lint.id, "fixing"); l.transition(lint.id, "parked");
+    const m = l.enqueue(REPO, "m.ts");
+    for (const s of ["fixing", "patched", "pushed", "pr_open", "gate_pending", "merged"]) l.transition(m.id, s as "fixing");
+    l.close();
+    mkdirSync(join(stateDir, "items"), { recursive: true });
+    const out = "src/lint.ts\n  44:33  error  This assertion is unnecessary  @typescript-eslint/no-unnecessary-type-assertion\n  50:1  error  Another  @typescript-eslint/no-unnecessary-type-assertion";
+    writeFileSync(join(stateDir, "items", `${fileId(REPO, "lint.ts")}.json`), JSON.stringify({ stop: { kind: "parked", code: "strict_lint_conflict", reason: `verify failed: lint failed\n${out}` }, sessions: ["s"], lintOutput: out }));
+    writeFileSync(join(stateDir, "items", `${fileId(REPO, "m.ts")}.json`), JSON.stringify({ costUsd: 0.02, linesChanged: 4, verify: { emitIdentical: true, totalBefore: 2, totalAfter: 1 } }));
+    const d = collectReport({ stateDir, logDirs: [], now: new Date("2026-12-21T06:00:00Z") });
+    expect(d.parked.find((r) => r.file === "never.ts")?.code).toBe("triage_parked");
+    expect(d.parked.find((r) => r.file === "lint.ts")).toMatchObject({ code: "strict_lint_conflict", rules: ["@typescript-eslint/no-unnecessary-type-assertion"] });
+    expect(d).toMatchObject({ triageParkedCount: 1, lintByRule: [{ rule: "@typescript-eslint/no-unnecessary-type-assertion", count: 1 }], costPerMergedUsd: 0.02, avgLinesPerMerged: 4 });
+    const md = renderMarkdown(d);
+    expect(md).toContain("### Lint parks by failing rule");
+    expect(md).toContain("Cost per merged file: $0.02; average lines changed per merged PR: 4");
+    expect(renderHtml(d)).toContain("Lint parks by failing rule");
+  });
   it("is honest when there is nothing", () => {
     const d = collectReport({ stateDir: tmp(), logDirs: [], now: new Date("2026-12-21T06:00:00Z") });
     expect(d.repos).toEqual([]);
