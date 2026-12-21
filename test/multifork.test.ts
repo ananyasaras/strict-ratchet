@@ -53,7 +53,7 @@ describe("two forks sharing one state dir and ledger", () => {
     const night: NightDeps = {
       now: () => new Date(clock.t),
       sleep: async (ms) => { clock.t += ms; },
-      runFork: (o, l) => runFork(o, deps(exec), l),
+      runFork: (o, l) => runFork(o, { ...deps(exec), now: () => new Date(clock.t) }, l),
       syncFork: async () => "up_to_date",
       baseline: (o, l) => recordBaseline(o, exec, l),
     };

@@ -64,6 +64,14 @@ describe("sonar", () => {
     const never = new SonarClient("k", undefined, reply({}));
     expect(await never.waitForGate(1, { timeoutMs: 2, intervalMs: 1, sleep: async () => undefined })).toBe("NONE");
     expect(await never.waitForGate(1, { timeoutMs: 1, intervalMs: 1 })).toBe("NONE");
+    let polls = 0;
+    let canPoll = true;
+    const budgeted = new SonarClient("k", undefined, async () => {
+      polls += 1;
+      return { ok: true, status: 200, json: async () => ({}) };
+    });
+    expect(await budgeted.waitForGate(1, { timeoutMs: 10, intervalMs: 1, shouldPoll: () => canPoll, sleep: async () => { canPoll = false; } })).toBe("NONE");
+    expect(polls).toBe(1);
   });
 });
 

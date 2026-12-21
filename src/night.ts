@@ -52,8 +52,8 @@ export const byInstant = (a: string, b: string): number => {
   return x < y ? -1 : 1;
 };
 
-function runOptsFor(f: ForkCfg, opts: NightOpts): RunOpts {
-  return { repo: f.repo, owner: f.repo.split("/")[0] ?? "", stateDir: opts.stateDir, sonarOrg: f.sonarOrg, sonarProjectKey: f.sonarProject, maxItems: opts.maxItems, wait: false };
+function runOptsFor(f: ForkCfg, opts: NightOpts, deadlineAt: number): RunOpts {
+  return { repo: f.repo, owner: f.repo.split("/")[0] ?? "", stateDir: opts.stateDir, sonarOrg: f.sonarOrg, sonarProjectKey: f.sonarProject, maxItems: opts.maxItems, wait: false, deadlineAt };
 }
 
 export const HEARTBEAT_INTERVAL_MS = 60_000;
@@ -95,9 +95,9 @@ export async function runNight(opts: NightOpts, deps: NightDeps, log: RunLog): P
   let consecutiveProviderFailures = 0;
   try {
     for (const f of active) {
-      if (!deps.baseline) break;
+      if (!deps.baseline || deps.now().getTime() >= end) break;
       try {
-        await deps.baseline(runOptsFor(f, opts), log);
+        await deps.baseline(runOptsFor(f, opts, end), log);
       } catch (e) {
         log.append("night.error", { repo: f.repo, step: "baseline", error: e instanceof Error ? e.message : String(e) });
       }
@@ -108,7 +108,7 @@ export async function runNight(opts: NightOpts, deps: NightDeps, log: RunLog): P
       const t = deps.now().getTime();
       if (t >= end) break;
       if ((nextAt.get(f.repo) ?? 0) > t) continue;
-      const runOpts = runOptsFor(f, opts);
+      const runOpts = runOptsFor(f, opts, end);
       try {
         const rep = await deps.runFork(runOpts, log);
         for (const item of rep.items) {
@@ -116,7 +116,9 @@ export async function runNight(opts: NightOpts, deps: NightDeps, log: RunLog): P
           else consecutiveProviderFailures = 0;
         }
         const kinds = rep.items.map((i) => i.outcome.stop?.kind);
-        if (rep.items.length === 0) {
+        if (rep.items.length === 0 && deps.now().getTime() >= end) {
+          states[f.repo] = "idle";
+        } else if (rep.items.length === 0) {
           states[f.repo] = "idle";
           const sync = await deps.syncFork(f.repo).catch((e: unknown) => {
             log.append("night.error", { repo: f.repo, step: "sync", error: String(e) });

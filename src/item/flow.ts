@@ -104,6 +104,7 @@ export interface FlowDeps {
   sleep?: (ms: number) => Promise<void>;
   gateTimeoutMs?: number;
   pollMs?: number;
+  deadlineAt?: number;
   /** Seconds to wait for a reset when Tirion reports none. */
   defaultWaitMs?: number;
 }
@@ -202,8 +203,10 @@ async function tightenBaseline(d: FlowDeps, ctx: ItemCtx, baseRef: string): Prom
  */
 export async function reconcileFork(d: FlowDeps): Promise<{ merged: string[]; checked: number; alreadyRecorded: number }> {
   const sleep = d.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const budgetRemaining = () => d.deadlineAt === undefined || (d.now ?? (() => new Date()))().getTime() < d.deadlineAt;
   const out = { merged: [] as string[], checked: 0, alreadyRecorded: d.ledger.list("merged").filter((l) => l.repo === d.fork.nameWithOwner).length };
   for (const e of d.ledger.list()) {
+    if (!budgetRemaining()) break;
     if (e.repo !== d.fork.nameWithOwner || !["pushed", "pr_open", "gate_pending", "pr_for_human", "parked"].includes(e.state)) continue;
     const id = fileId(e.repo, e.file);
     const p = itemPath(d, id, "json");
@@ -232,8 +235,12 @@ export async function reconcileFork(d: FlowDeps): Promise<{ merged: string[]; ch
       continue;
     }
     if (state !== "OPEN" || e.state === "parked" || e.state === "pushed") continue;
+    if (!budgetRemaining()) break;
     const ci = await d.gh.ciState(d.fork.nameWithOwner, pr);
-    const gate = ci === "green" ? await d.sonar.waitForGate(pr, { timeoutMs: 0, intervalMs: 1, sleep }) : "NONE";
+    const gate = ci === "green" && budgetRemaining()
+      ? await d.sonar.waitForGate(pr, { timeoutMs: 0, intervalMs: 1, sleep, shouldPoll: budgetRemaining })
+      : "NONE";
+    if (!budgetRemaining()) break;
     const v = ctx.verify;
     const ok = ci === "green" && gate === "OK" && v !== undefined && v.emitIdentical && v.onlyTargetFile && v.lintOk !== false;
     d.log.append("reconcile.poll", { fileId: id, pr, ci, gate, merge: ok });
@@ -462,6 +469,11 @@ async function runWorkflow(item: HarvestItem, ctx: ItemCtx, d: FlowDeps, save: (
 
   const gate = step("gate", async () => {
     const pr = ctx.prNumber as number;
+    const budgetRemaining = () => d.deadlineAt === undefined || now().getTime() < d.deadlineAt;
+    const deferUntilNextRun = () => {
+      ctx.waitUntil = new Date(now().getTime() + (d.pollMs ?? 20_000)).toISOString();
+      halt("wait", `night budget exhausted; gate remains pending until ${ctx.waitUntil}`, "gate_pending");
+    };
     if ((await d.gh.prState(d.fork.nameWithOwner, pr)) === "MERGED") {
       advance("merged");
       ctx.stop = { kind: "merged", reason: "already merged on GitHub" };
@@ -472,8 +484,17 @@ async function runWorkflow(item: HarvestItem, ctx: ItemCtx, d: FlowDeps, save: (
     const gateStart = Number.isFinite(storedGateStart) ? storedGateStart : now().getTime();
     ctx.gateWaitStartedAt = new Date(gateStart).toISOString();
     const remaining = Math.max(0, GATE_MAX_WAIT_MS - Math.max(0, now().getTime() - gateStart));
-    const status = await d.sonar.waitForGate(pr, { timeoutMs: Math.min(d.gateTimeoutMs ?? GATE_POLL_WINDOW_MS, remaining), intervalMs: d.pollMs ?? 20_000, sleep });
+    const status = await d.sonar.waitForGate(pr, {
+      timeoutMs: Math.min(d.gateTimeoutMs ?? GATE_POLL_WINDOW_MS, remaining, d.deadlineAt === undefined ? Number.POSITIVE_INFINITY : Math.max(0, d.deadlineAt - now().getTime())),
+      intervalMs: d.pollMs ?? 20_000,
+      sleep,
+      shouldPoll: budgetRemaining,
+    });
     d.log.append("sonar.gate", { fileId: ctx.fileId, pr, status, attempt: ctx.attempt, gateElapsedMs: Math.max(0, now().getTime() - gateStart) });
+    if (!budgetRemaining()) {
+      deferUntilNextRun();
+      return;
+    }
     if (status === "ERROR") {
       ctx.gateWaitStartedAt = undefined;
       ctx.waitUntil = undefined;
@@ -505,9 +526,27 @@ async function runWorkflow(item: HarvestItem, ctx: ItemCtx, d: FlowDeps, save: (
       return;
     }
     let ci = await d.gh.ciState(d.fork.nameWithOwner, pr);
+    if (!budgetRemaining()) {
+      deferUntilNextRun();
+      return;
+    }
     for (let waited = 0; ci === "pending" && waited < (d.gateTimeoutMs ?? 900_000); waited += d.pollMs ?? 20_000) {
-      await sleep(d.pollMs ?? 20_000);
+      const interval = d.pollMs ?? 20_000;
+      const remainingBudget = d.deadlineAt === undefined ? interval : Math.max(0, d.deadlineAt - now().getTime());
+      if (remainingBudget === 0) {
+        deferUntilNextRun();
+        return;
+      }
+      await sleep(Math.min(interval, remainingBudget));
+      if (!budgetRemaining()) {
+        deferUntilNextRun();
+        return;
+      }
       ci = await d.gh.ciState(d.fork.nameWithOwner, pr);
+      if (!budgetRemaining()) {
+        deferUntilNextRun();
+        return;
+      }
     }
     const v = ctx.verify as VerifyResult;
     const decision = decideMerge({ gate: status, ci, emitIdentical: v.emitIdentical, onlyTargetFile: v.onlyTargetFile, risky: false });

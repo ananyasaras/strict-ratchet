@@ -49,15 +49,18 @@ export class SonarClient {
   }
 
   /** Polls until the PR has a verdict. Returns NONE on timeout. */
-  async waitForGate(pr: number, opts: { timeoutMs: number; intervalMs: number; sleep?: (ms: number) => Promise<void> }): Promise<GateStatus> {
+  async waitForGate(pr: number, opts: { timeoutMs: number; intervalMs: number; sleep?: (ms: number) => Promise<void>; shouldPoll?: () => boolean }): Promise<GateStatus> {
     const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
     let waited = 0;
     for (;;) {
+      if (opts.shouldPoll?.() === false) return "NONE";
       const s = await this.prGate(pr);
       if (s !== "NONE") return s;
-      if (waited >= opts.timeoutMs) return "NONE";
-      await sleep(opts.intervalMs);
-      waited += opts.intervalMs;
+      const remaining = opts.timeoutMs - waited;
+      if (remaining <= 0) return "NONE";
+      const interval = Math.min(opts.intervalMs, remaining);
+      await sleep(interval);
+      waited += interval;
     }
   }
 }

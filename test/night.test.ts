@@ -73,6 +73,32 @@ describe("night loop", () => {
     expect(ev.at(-1)?.event).toBe("night.end");
     expect(k.c.t).toBe(Date.parse("2026-12-20T22:00:00Z") + 3 * 3600_000);
   });
+  it("passes the deadline into in-flight fork work and starts no new fork after budget", async () => {
+    const k = clock();
+    const runsDir = tmp();
+    const log = new RunLog(join(runsDir, "budget.jsonl"), k.now);
+    const startedAt = k.c.t;
+    const deadlines: number[] = [];
+    let calls = 0;
+    let syncCalls = 0;
+    const lines = await nightWithReport({ ...base(tmp()), hours: 0.25, forks: [{ repo: REPO, sonarOrg: "o", sonarProject: "k" }] }, {
+      now: k.now,
+      sleep: k.sleep,
+      runFork: async (o) => {
+        calls += 1;
+        deadlines.push(o.deadlineAt ?? -1);
+        k.c.t += 15 * 60_000 + 1;
+        return report([]);
+      },
+      syncFork: async () => { syncCalls += 1; return "up_to_date"; },
+    }, log, runsDir);
+    expect(calls).toBe(1);
+    expect(syncCalls).toBe(0);
+    expect(deadlines).toEqual([startedAt + 15 * 60_000]);
+    expect(events(log).find((event) => event.event === "night.end")).toMatchObject({ ts: new Date(startedAt + 15 * 60_000 + 1).toISOString() });
+    expect(lines[1]).toMatch(/^report: /);
+    expect(readFileSync(lines[1]?.replace("report: ", "") ?? "", "utf8")).toContain("# Morning report");
+  });
   it("keeps one-minute heartbeats arriving during a slow fixer call", async () => {
     const stateDir = tmp();
     const log = new RunLog(join(stateDir, "slow.jsonl"));
@@ -216,7 +242,8 @@ function seedState() {
   l.close();
   writeFileSync(join(logs, "a.jsonl"), [
     { event: "provider_wait", ts: "2026-12-20T10:00:00Z" }, { event: "run.recovered", fileIds: ["x", "y"], ts: "2026-12-20T10:00:00Z" },
-    { event: "workflow.resume", ts: "2026-12-20T10:00:00Z" }, { event: "night.state", ts: "2026-12-20T10:00:00Z" }, { event: "night.heartbeat", ts: "2026-12-20T10:00:00Z" },
+    { event: "workflow.resume", ts: "2026-12-20T10:00:00Z" }, { event: "night.start", ts: "2026-12-20T10:00:00Z" }, { event: "night.state", ts: "2026-12-20T10:00:00Z" },
+    { event: "night.heartbeat", ts: "2026-12-20T10:01:00Z" }, { event: "night.heartbeat", ts: "2026-12-20T10:02:00Z" }, { event: "night.end", ts: "2026-12-20T10:03:00Z" },
     { event: "night.error", ts: "2026-12-20T10:00:00Z" }, { event: "night.skip_fork", repo: "me/second", ts: "2026-12-20T10:00:00Z" }, { event: "fixer.start", fileId: fileId(REPO, "a.ts"), ts: "2026-12-20T10:00:00Z" }, { event: "provider_wait", ts: "2026-01-01T00:00:00Z" },
   ].map((e) => JSON.stringify(e)).join("\n") + "\nnot json\n");
   return stateDir;
@@ -231,7 +258,7 @@ describe("morning report", () => {
     expect(d.mergedUnproven).toBe(1);
     expect(d.parked[0]).toMatchObject({ code: "strict_lint_conflict", reason: "verify failed: lint failed" });
     expect(d.waiting[0]?.reason).toBe("ci_red: CI red");
-    expect(d).toMatchObject({ sessions: 2, costUsd: 0.5, coveredUsd: 0.5, providerWaits: 1, crashRecoveries: 2, resumes: 1, nightCycles: 1, heartbeats: 1, nightErrors: 1, skippedForks: ["me/second"] });
+    expect(d).toMatchObject({ sessions: 2, costUsd: 0.5, coveredUsd: 0.5, providerWaits: 1, crashRecoveries: 2, resumes: 1, nightCycles: 1, heartbeats: 2, nightErrors: 1, skippedForks: ["me/second"], longestHeartbeatGapSeconds: 60 });
     expect(d.selfAssessment).toContain("merged 2, parked 1, waiting 2, still queued 1 (tried 1 this run)");
     expect(d).toMatchObject({ attempted: 6, merged: 2, parkedCount: 1, waitingCount: 2, queuedCount: 1, triedThisRun: 1 });
     expect(d.heartbeatCheck).toMatchObject({ status: "stale", ageMinutes: expect.any(Number) });

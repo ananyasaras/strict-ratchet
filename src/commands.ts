@@ -152,6 +152,8 @@ export interface RunOpts extends CommonOpts {
   maxItems: number;
   /** Sleep until a reported usage-limit reset and retry. */
   wait: boolean;
+  /** Absolute clock deadline for work started by a bounded night run. */
+  deadlineAt?: number;
 }
 
 export interface RunReport {
@@ -268,14 +270,18 @@ export async function runFork(opts: RunOpts, deps: RunDeps, log?: RunLog): Promi
     sleep: deps.sleep,
     gateTimeoutMs: deps.gateTimeoutMs,
     pollMs: deps.pollMs,
+    deadlineAt: opts.deadlineAt,
   };
   // Stale-run recovery first (a killed worker leaves `running` records), then reconcile with GitHub.
   const recovered = await recorder.recoverStale(STALE_RUN_MS);
   if (recovered.length > 0) runLog.append("run.recovered", { fileIds: recovered });
   const report: RunReport = { fork: fork.nameWithOwner, items: [], reasons: {} };
-  report.reconciled = await reconcileFork(flowDeps);
+  const now = deps.now ?? (() => new Date());
+  const budgetRemaining = () => opts.deadlineAt === undefined || now().getTime() < opts.deadlineAt;
+  if (budgetRemaining()) report.reconciled = await reconcileFork(flowDeps);
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   for (const item of selectItems(queue, ledger, fork.nameWithOwner, result.items).slice(0, opts.maxItems)) {
+    if (!budgetRemaining()) break;
     let out = await processItem(item, flowDeps);
     if (out.stop?.kind === "wait" && opts.wait && out.waitUntil) {
       await sleep(Math.max(0, Date.parse(out.waitUntil) - (deps.now ?? (() => new Date()))().getTime()));

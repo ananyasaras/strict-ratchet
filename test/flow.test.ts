@@ -521,6 +521,34 @@ describe("commands", () => {
     await expect(initFork(opts(stateDir), notFork, new RunLog(join(stateDir, "l")))).rejects.toThrow(/not a fork/);
   });
 
+  it("stops at the deadline after the in-flight item and leaves gate_pending without re-polling", async () => {
+    const origin = makeOrigin({ name: "x" }, { "b.ts": SRC });
+    const stateDir = mkdtempSync(join(tmpdir(), "budget-"));
+    const clock = { now: new Date("2026-12-19T12:00:00Z") };
+    const deadlineAt = clock.now.getTime() + 1_000;
+    let gatePolls = 0;
+    const fake = fakeExec(origin.url, { tirion: (cwd) => { clock.now = new Date(deadlineAt); return fixAndReport(cwd); } });
+    const report = await runFork(opts(stateDir, { deadlineAt }), {
+      exec: fake.exec,
+      classifier: { classify: async () => "park" },
+      sonar: new SonarClient("key", undefined, async () => {
+        gatePolls += 1;
+        return { ok: true, status: 200, json: async () => ({ projectStatus: { status: "OK" } }) };
+      }),
+      tirion: new TirionLauncher(fake.exec, "tirion"),
+      now: () => clock.now,
+      sleep: async () => undefined,
+      gateTimeoutMs: 0,
+      pollMs: 1,
+    });
+    expect(report.items).toHaveLength(1);
+    expect(report.items[0]?.file).toBe("a.ts");
+    expect(report.items[0]?.outcome.state).toBe("gate_pending");
+    expect(gatePolls).toBe(0);
+    const ledger = new Ledger(join(stateDir, "ledger.sqlite"));
+    expect(ledger.list().map((entry) => entry.state)).toEqual(["gate_pending", "queued"]);
+    ledger.close();
+  });
   it("run: harvest, triage, fix, PR, gate and merge one item", async () => {
     const origin = makeOrigin();
     const fake = fakeExec(origin.url);
