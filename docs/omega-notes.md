@@ -1,4 +1,4 @@
-# JOURNAL
+# Omega notes
 
 ## M2: Omega API check (installed 1.5.0 vs. the docs/typings)
 
