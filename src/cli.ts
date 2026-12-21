@@ -7,7 +7,7 @@ import { parseRepos, ReposError } from "./repos.js";
 import { reportNow } from "./report.js";
 import { GhOps } from "./gh.js";
 import { plugWorker, runPlugTest } from "./plugtest.js";
-import { initFork, recordBaseline, requeueItem, requeueMatching, runFork, UsageError, type CommonOpts, type InitForkResult, type RunOpts, type RunReport } from "./commands.js";
+import { initFork, recordBaseline, requeueItem, requeueMatching, requeueUntried, runFork, UsageError, type CommonOpts, type InitForkResult, type RunOpts, type RunReport } from "./commands.js";
 import { join } from "node:path";
 import { PathError, resolveConfigFile, resolveStateDirIn } from "./safePath.js";
 import { parseEnv, PROJECT_ROOT, resolveStateDir } from "./config.js";
@@ -29,6 +29,7 @@ export interface CliDeps {
   night?(opts: NightOpts, log: RunLog, runsDir: string): Promise<string[]>;
   report?(stateDir: string, runsDir: string, since: Date | undefined): { md: string; html: string };
   requeue?(fileId: string, stateDir: string): Promise<{ file: string; removedWorktree: boolean }>;
+  requeueUntried?(stateDir: string, logDirs: string[]): Promise<string[]>;
   requeueMatching?(match: string, since: Date, stateDir: string, logDirs: string[]): Promise<string[]>;
   preflight?(providerProfile: string, env: Record<string, string | undefined>): Promise<void>;
   env: Record<string, string | undefined>;
@@ -60,6 +61,7 @@ function defaultDeps(): CliDeps {
       ),
     report: (stateDir, runsDir, since) => reportNow(stateDir, runsDir, since, new Date()),
     requeue: (id, stateDir) => requeueItem({ fileId: id, stateDir }, realExec, new RunLog(defaultLogPath(new Date(), `${stateDir}/logs`))),
+    requeueUntried: (stateDir, logDirs) => requeueUntried({ stateDir, logDirs }, realExec, new RunLog(defaultLogPath(new Date(), `${stateDir}/logs`))),
     requeueMatching: (match, since, stateDir, logDirs) => requeueMatching({ match, since, stateDir, logDirs }, realExec, new RunLog(defaultLogPath(new Date(), `${stateDir}/logs`))),
   };
 }
@@ -155,8 +157,14 @@ export async function main(argv: string[], out: (line: string) => void = console
       return 0;
     }
     if (cmd === "requeue") {
-      const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { "state-dir": { type: "string" }, match: { type: "string" }, since: { type: "string" } } });
+      const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { "state-dir": { type: "string" }, match: { type: "string" }, since: { type: "string" }, untried: { type: "boolean" } } });
       const stateDir = resolveStateDir(values["state-dir"]);
+      if (values.untried) {
+        if (values.match !== undefined || values.since !== undefined || positionals.length > 0) throw new UsageError("usage: ratchet requeue --untried [--state-dir <path>]");
+        const files = await (deps.requeueUntried ?? (async () => []))(stateDir, [join(stateDir, "logs"), join(PROJECT_ROOT, "runs")]);
+        out(`requeue: ${files.length} untried item${files.length === 1 ? "" : "s"} queued${files.length > 0 ? `: ${files.join(", ")}` : ""}`);
+        return 0;
+      }
       if (values.match !== undefined || values.since !== undefined) {
         if (values.match === undefined || values.since === undefined || positionals.length > 0) throw new UsageError('usage: ratchet requeue --match "text" --since <ISO> [--state-dir <path>]');
         const since = new Date(values.since);

@@ -401,3 +401,55 @@ export async function requeueMatching(opts: RequeueMatchOpts, exec: Exec, log: R
   for (const id of ids) files.push((await requeueItem({ fileId: id, stateDir: opts.stateDir }, exec, log)).file);
   return files;
 }
+
+export interface RequeueUntriedOpts {
+  stateDir: string;
+  logDirs: string[];
+}
+
+/** Requeues parked files the fixer never started on (no `fixer.start` in any log, no Tirion session on record). */
+export async function requeueUntried(opts: RequeueUntriedOpts, exec: Exec, log: RunLog): Promise<string[]> {
+  requireAbsolute(opts.stateDir);
+  const state = resolve(opts.stateDir);
+  const tried = new Set<string>();
+  for (const dir of opts.logDirs) {
+    if (!existsSync(dir)) continue;
+    for (const name of readdirSync(dir).filter((f) => f.endsWith(".jsonl"))) {
+      for (const line of readFileSync(join(dir, name), "utf8").split("\n")) {
+        try {
+          const event = JSON.parse(line) as { event?: string; fileId?: string };
+          if (event.event === "fixer.start" && typeof event.fileId === "string") tried.add(event.fileId);
+        } catch {
+          // Ignore torn or unrelated log lines.
+        }
+      }
+    }
+  }
+  const ledger = new Ledger(join(state, "ledger.sqlite"));
+  let parked: { id: number; repo: string; file: string }[];
+  try {
+    parked = ledger.list("parked");
+  } finally {
+    ledger.close();
+  }
+  const files: string[] = [];
+  for (const e of parked) {
+    const id = fileId(e.repo, e.file);
+    if (tried.has(id)) continue;
+    const ctxPath = join(state, "items", `${id}.json`);
+    if (existsSync(ctxPath)) {
+      if (((JSON.parse(readFileSync(ctxPath, "utf8")) as { sessions?: unknown[] }).sessions?.length ?? 0) > 0) continue;
+      files.push((await requeueItem({ fileId: id, stateDir: state }, exec, log)).file);
+      continue;
+    }
+    const l = new Ledger(join(state, "ledger.sqlite"));
+    try {
+      l.transition(e.id, "queued");
+    } finally {
+      l.close();
+    }
+    log.append("item.requeued", { fileId: id, repo: e.repo, file: e.file, removedWorktree: false });
+    files.push(e.file);
+  }
+  return files;
+}

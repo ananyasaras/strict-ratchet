@@ -6,7 +6,7 @@ import { PROJECT_ROOT, resolveStateDir } from "../src/config.js";
 import { createOmega } from "@future-agi/omega-core";
 import { describe, expect, it } from "vitest";
 import { reconcileFork } from "../src/item/flow.js";
-import { initFork, requeueItem, requeueMatching, RATCHET_SCRIPT, render, requireSonarKey, runFork, UsageError, type RunOpts } from "../src/commands.js";
+import { initFork, requeueItem, requeueMatching, requeueUntried, RATCHET_SCRIPT, render, requireSonarKey, runFork, UsageError, type RunOpts } from "../src/commands.js";
 import { TirionLauncher } from "../src/fixer.js";
 import { GhOps } from "../src/gh.js";
 import { GitOps } from "../src/git.js";
@@ -570,6 +570,24 @@ describe("commands", () => {
     writeFileSync(join(work, "a.ts"), SRC);
     git(work, "commit", "-q", "-am", "regression");
     expect(run).toThrow();
+  });
+
+  it("requeues only parked files the fixer never started on", async () => {
+    const stateDir = mkdtempSync(join(tmpdir(), "untried-"));
+    const logs = join(stateDir, "logs");
+    mkdirSync(logs, { recursive: true });
+    const ledger = new Ledger(join(stateDir, "ledger.sqlite"));
+    for (const f of ["never.ts", "tried.ts"]) {
+      const e = ledger.enqueue("me/fork", f);
+      ledger.transition(e.id, "parked");
+    }
+    ledger.close();
+    writeFileSync(join(logs, "a.jsonl"), `${JSON.stringify({ event: "fixer.start", fileId: fileId("me/fork", "tried.ts"), ts: "2026-12-20T00:00:00Z" })}\nnot json\n`);
+    const files = await requeueUntried({ stateDir, logDirs: [logs, join(stateDir, "missing")] }, async () => ok(), new RunLog(join(stateDir, "out.jsonl")));
+    expect(files).toEqual(["never.ts"]);
+    const after = new Ledger(join(stateDir, "ledger.sqlite"));
+    expect(after.list().map((e) => [e.file, e.state])).toEqual([["never.ts", "queued"], ["tried.ts", "parked"]]);
+    after.close();
   });
 
   it("renders the same script into the workflow, with no linted JS added", async () => {
