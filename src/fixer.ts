@@ -69,7 +69,7 @@ export function buildTask(t: TaskInput): string {
     "```sh",
     t.reproduceCommand,
     "```",
-    `It exits 0 only when \`${t.file}\` has no strict errors, and prints this file's remaining errors otherwise. The repository has hundreds of strict errors in OTHER files: they are expected, must be ignored and must not be fixed. Only this file counts. Full tsc output is in ${TSC_OUT}.`,
+    `It exits 0 only when \`${t.file}\` has no strict errors, and prints this file's remaining errors otherwise. The repository has hundreds of strict errors in OTHER files: they are expected, must be ignored and must not be fixed. Only this file counts. Full tsc output is in ${TSC_OUT}. Run only the exact command above; if permission is denied, stop and report it rather than substituting another command.`,
     "",
     "## Constraints",
     `- Banned: ${BANNED.map((b) => `\`${b}\``).join(", ")}.`,
@@ -78,7 +78,7 @@ export function buildTask(t: TaskInput): string {
     "- Discouraged: `as <T>` assertions. They are counted in the report, and one that is unnecessary without `strict` fails the repo's own lint (`@typescript-eslint/no-unnecessary-type-assertion`). Use a proper annotation, a default value or a narrowing check instead.",
     `- Edit only \`${t.file}\`, unless a type must move.`,
     "- Do not run git commit, git push or any network command.",
-    `- Run the check exactly as written: no pipes, no \`grep\`, no \`2>&1\`, no \`;\`/\`&&\` (piped or chained shell commands are refused in this headless run). If the check command itself is refused, run \`npx tsc --noEmit --strict -p tsconfig.json > ${TSC_OUT}\` and read ${TSC_OUT}, looking only at \`${t.file}\`.`,
+    `- Run the check exactly as written: no pipes, no \`grep\`, no \`2>&1\`, no \`;\`/\`&&\` (piped or chained shell commands are refused in this headless run). If the exact check command is denied, stop and report the denial; do not run \`npx tsc --noEmit --strict -p tsconfig.json > ${TSC_OUT}\` and read ${TSC_OUT}, looking only at \`${t.file}\`.`,
     `- Do not edit or commit ${CHECK_SCRIPT} or ${TSC_OUT}.`,
   ];
   if (t.sonarIssues && t.sonarIssues.length > 0) {
@@ -122,8 +122,6 @@ export function writeTask(path: string, text: string): void {
   writeFileSync(path, text);
 }
 
-export const FIXER_MODEL = "claude-sonnet-5-5";
-export const FIXER_PROVIDER = "anthropic";
 export const FIXER_EFFORT = "medium";
 export const NESTED_TIRION_MESSAGE = "run this from a normal terminal, not inside a Tirion session";
 
@@ -133,7 +131,8 @@ export function inTirionSession(env: Record<string, string | undefined>): boolea
 }
 
 /** Exact headless launch. No --allow-network; Tirion never pushes. */
-export function tirionArgs(taskPath: string, worktree: string): string[] {
+export function tirionArgs(taskPath: string, worktree: string, providerProfile: string): string[] {
+  if (providerProfile.trim() === "" || /\s/.test(providerProfile)) throw new Error("a valid Tirion Provider profile is required");
   return [
     "-p", `@${taskPath}`,
     "--cd", worktree,
@@ -142,8 +141,7 @@ export function tirionArgs(taskPath: string, worktree: string): string[] {
     "--format", "result-json",
     "--timeout", "900",
     "--no-memory-auto-save",
-    // Pin the edit turn: without these the run picked a different model/effort than the config says.
-    "--build-base-model", FIXER_MODEL,
+    "--build-provider-profile", providerProfile,
     "--reasoning-effort", FIXER_EFFORT,
   ];
 }
@@ -153,7 +151,7 @@ export interface FixerResult {
   status: "ok" | "usage_limit" | "failed" | "connection_lost" | "environment_error";
   /** Tirion session id (sess_...), when the output names one. */
   sessionId?: string | undefined;
-  /** Models the usage JSON says were requested/served, to confirm the pin. */
+  /** Requested and served model names reported by Tirion for observability. */
   models?: string[] | undefined;
   reasoningEffort?: string[] | undefined;
   costUsd: number | undefined;
@@ -303,18 +301,56 @@ export async function preflightTirion(env: Record<string, string | undefined>, l
   }
 }
 
+export type OrphanKiller = (pid: number, taskPath: string) => Promise<void>;
+
+function processGroupExists(pid: number): boolean {
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ESRCH") return false;
+    throw error;
+  }
+}
+
+async function killOrphanProcessGroup(pid: number, taskPath: string): Promise<void> {
+  if (process.platform !== "linux") throw new Error("cannot verify an orphan Tirion worker outside Linux; refusing to resume");
+  let command: string | undefined;
+  try {
+    command = readFileSync(`/proc/${pid}/cmdline`, "utf8").replace(/\0/g, " ");
+  } catch (error) {
+    if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+    if (!processGroupExists(pid)) return;
+  }
+  if (command !== undefined && !command.includes(taskPath)) throw new Error(`orphan PID ${pid} no longer matches task ${taskPath}; refusing to resume`);
+  try {
+    process.kill(-pid, "SIGTERM");
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ESRCH") return;
+    throw error;
+  }
+  for (let attempt = 0; attempt < 20 && processGroupExists(pid); attempt++) await new Promise<void>((resolve) => setTimeout(resolve, 100));
+  if (processGroupExists(pid)) process.kill(-pid, "SIGKILL");
+  for (let attempt = 0; attempt < 20 && processGroupExists(pid); attempt++) await new Promise<void>((resolve) => setTimeout(resolve, 100));
+  if (processGroupExists(pid)) throw new Error(`orphan Tirion worker process group ${pid} did not exit; refusing to resume`);
+}
+
 export class TirionLauncher {
   constructor(
     private readonly exec: Exec,
+    readonly providerProfile: string,
     private readonly bin = process.env["TIRION_BIN"] ?? "tirion",
-  ) {}
+    private readonly killOrphan: OrphanKiller = killOrphanProcessGroup,
+  ) {
+    if (providerProfile.trim() === "" || /\s/.test(providerProfile)) throw new Error("a valid Tirion Provider profile is required");
+  }
 
   async preflight(): Promise<void> {
     const dir = mkdtempSync(join(tmpdir(), "ratchet-preflight-"));
     const taskPath = join(dir, "preflight.md");
     try {
       writeFileSync(taskPath, "Reply with exactly OK. Do not use tools or modify files.\n");
-      const result = await this.exec(this.bin, tirionArgs(taskPath, dir), { cwd: dir, timeoutMs: 120_000 });
+      const result = await this.exec(this.bin, tirionArgs(taskPath, dir, this.providerProfile), { cwd: dir, timeoutMs: 120_000 });
       const r = parseTirionResult(result.code, result.stdout, result.stderr);
       if (r.status !== "ok") throw new Error(r.detail || `Tirion preflight status: ${r.status}`);
     } finally {
@@ -322,11 +358,39 @@ export class TirionLauncher {
     }
   }
 
+  async stopOrphan(taskPath: string): Promise<number | undefined> {
+    const pidPath = `${taskPath}.pid`;
+    if (!existsSync(pidPath)) return undefined;
+    let record: unknown;
+    try {
+      record = JSON.parse(readFileSync(pidPath, "utf8")) as unknown;
+    } catch (error) {
+      throw new Error(`invalid orphan PID file ${pidPath}; refusing to resume`, { cause: error });
+    }
+    if (record === null || typeof record !== "object" || !("pid" in record) || !("taskPath" in record) || record.taskPath !== taskPath || typeof record.pid !== "number" || !Number.isInteger(record.pid) || record.pid < 1) {
+      throw new Error(`orphan PID file ${pidPath} does not match this task; refusing to resume`);
+    }
+    await this.killOrphan(record.pid, taskPath);
+    rmSync(pidPath, { force: true });
+    return record.pid;
+  }
+
   async run(taskPath: string, worktree: string): Promise<FixerResult> {
     let res: FixerResult | undefined;
+    const pidPath = `${taskPath}.pid`;
     // Exit 75 means the provider was unreachable and the same command is safe to rerun.
     for (let attempt = 0; attempt < 3; attempt++) {
-      const r = await this.exec(this.bin, tirionArgs(taskPath, worktree), { cwd: worktree, timeoutMs: 960_000 });
+      let r: Awaited<ReturnType<Exec>>;
+      try {
+        r = await this.exec(this.bin, tirionArgs(taskPath, worktree, this.providerProfile), {
+          cwd: worktree,
+          timeoutMs: 960_000,
+          detached: true,
+          onSpawn: (pid) => writeFileSync(pidPath, JSON.stringify({ pid, taskPath })),
+        });
+      } finally {
+        rmSync(pidPath, { force: true });
+      }
       res = parseTirionResult(r.code, r.stdout, r.stderr);
       if (res.status !== "connection_lost") break;
     }

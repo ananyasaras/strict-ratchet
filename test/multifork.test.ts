@@ -41,8 +41,8 @@ function twoForks() {
   return { forks, exec };
 }
 
-const opts = (repo: string, stateDir: string): RunOpts => ({ repo, owner: "me", stateDir, sonarOrg: "o", sonarProjectKey: "k", maxItems: 3, wait: false });
-const deps = (exec: Exec) => ({ exec, classifier: { classify: async () => "park" as const }, sonar: new SonarClient("k", undefined, gate), tirion: new TirionLauncher(exec, "tirion"), sleep: async () => undefined, gateTimeoutMs: 0, pollMs: 1 });
+const opts = (repo: string, stateDir: string): RunOpts => ({ repo, owner: "me", stateDir, providerProfile: "chatgpt", sonarOrg: "o", sonarProjectKey: "k", maxItems: 3, wait: false });
+const deps = (exec: Exec) => ({ exec, classifier: { classify: async () => "park" as const }, sonar: new SonarClient("k", undefined, gate), tirion: new TirionLauncher(exec, "chatgpt", "tirion"), sleep: async () => undefined, gateTimeoutMs: 0, pollMs: 1 });
 
 describe("two forks sharing one state dir and ledger", () => {
   it("keeps ids, worktrees, branches, PRs and ledger rows apart for the same file path", async () => {
@@ -57,7 +57,7 @@ describe("two forks sharing one state dir and ledger", () => {
       syncFork: async () => "up_to_date",
       baseline: (o, l) => recordBaseline(o, exec, l),
     };
-    await runNight({ forks: forks.map((f) => ({ repo: f.repo, sonarOrg: "o", sonarProject: "k" })), hours: 0.2, stateDir, maxItems: 3, heartbeatMs: 600_000, harvestEveryMs: 3_600_000 }, night, log);
+    await runNight({ forks: forks.map((f) => ({ repo: f.repo, sonarOrg: "o", sonarProject: "k", providerProfile: "chatgpt" })), hours: 0.2, stateDir, maxItems: 3, heartbeatMs: 600_000, harvestEveryMs: 3_600_000 }, night, log);
 
     const idOne = fileId("me/one", "a.ts");
     const idTwo = fileId("me/two", "a.ts");

@@ -36,7 +36,7 @@ async function setup(o: FakeOpts, gate: string, clock = { now: new Date("2026-12
     git,
     gh: new GhOps(fake.exec),
     sonar: new SonarClient("k", undefined, gateFetch(gate)),
-    tirion: new TirionLauncher(fake.exec, "tirion"),
+    tirion: new TirionLauncher(fake.exec, "chatgpt", "tirion"),
     exec: fake.exec,
     recorder: new RunRecorder(createOmega({}).runtime),
     fork: forkInfo(origin.url),
@@ -65,8 +65,45 @@ describe("per-item workflow", () => {
     expect(out.prUrl).toContain("/pull/7");
     expect(s.state()).toBe("merged");
     expect(s.fake.state.merged).toBe(true);
+    const fixerEvents = readFileSync(s.deps.log.path, "utf8").trim().split("\n").map((line) => JSON.parse(line) as { event: string; providerProfile?: string }).filter((event) => event.event === "fixer.start" || event.event === "fixer.end");
+    expect(fixerEvents.map((event) => event.providerProfile)).toEqual(["chatgpt", "chatgpt"]);
     const branches = execFileSync("git", ["-C", s.origin.bare, "branch", "--list", `ratchet/${item.fileId}`]).toString();
     expect(branches).toContain(item.fileId);
+  });
+
+  it("kills an orphaned fixer, resets its worktree to base, and reruns fix before resume", async () => {
+    let sourceSeenByFixer = "";
+    const s = await setup({ tirion: (cwd) => { sourceSeenByFixer = readFileSync(join(cwd, "a.ts"), "utf8"); return fixAndReport(cwd); } }, "OK");
+    const worktree = join(s.stateDir, "worktrees", item.fileId);
+    await s.deps.git.ensureWorktree(s.deps.repoDir, worktree, `ratchet/${item.fileId}`, "main");
+    writeFileSync(join(worktree, "a.ts"), "export const orphanedWorkerEdit = true;\\n");
+    const taskPath = join(s.stateDir, "tasks", `${item.fileId}.0.md`);
+    mkdirSync(join(s.stateDir, "tasks"), { recursive: true });
+    writeFileSync(`${taskPath}.pid`, JSON.stringify({ pid: 43210, taskPath }));
+    const killed: { pid: number; taskPath: string }[] = [];
+    s.deps.tirion = new TirionLauncher(s.fake.exec, "chatgpt", "tirion", async (pid, path) => { killed.push({ pid, taskPath: path }); });
+
+    const result = await processItem(item, s.deps);
+
+    expect(killed).toEqual([{ pid: 43210, taskPath }]);
+    expect(sourceSeenByFixer).not.toContain("orphanedWorkerEdit");
+    expect(s.fake.state.tirionCalls).toBe(1);
+    expect(result.stop?.kind).toBe("merged");
+    expect(readFileSync(s.deps.log.path, "utf8")).toContain('"event":"fixer.orphan_recovered"');
+  });
+
+  it("does not resume or transition an item when an orphan cannot be killed", async () => {
+    const s = await setup({}, "OK");
+    const taskPath = join(s.stateDir, "tasks", `${item.fileId}.0.md`);
+    mkdirSync(join(s.stateDir, "tasks"), { recursive: true });
+    writeFileSync(`${taskPath}.pid`, JSON.stringify({ pid: 43211, taskPath }));
+    s.deps.tirion = new TirionLauncher(s.fake.exec, "chatgpt", "tirion", async () => { throw new Error("could not verify worker"); });
+
+    await expect(processItem(item, s.deps)).rejects.toThrow("could not verify worker");
+
+    expect(s.state()).toBe("queued");
+    expect(s.fake.state.tirionCalls).toBe(0);
+    expect(existsSync(s.deps.log.path)).toBe(false);
   });
 
   it("waits instead of parking on a Tirion environment/provider failure", async () => {
@@ -340,6 +377,7 @@ describe("commands", () => {
   const opts = (stateDir: string, extra: Partial<RunOpts> = {}): RunOpts => ({
     repo: "me/fork",
     owner: "me",
+    providerProfile: "chatgpt",
     stateDir,
     sonarOrg: "org",
     sonarProjectKey: "key",
@@ -535,7 +573,7 @@ describe("commands", () => {
         gatePolls += 1;
         return { ok: true, status: 200, json: async () => ({ projectStatus: { status: "OK" } }) };
       }),
-      tirion: new TirionLauncher(fake.exec, "tirion"),
+      tirion: new TirionLauncher(fake.exec, "chatgpt", "tirion"),
       now: () => clock.now,
       sleep: async () => undefined,
       gateTimeoutMs: 0,
@@ -557,7 +595,7 @@ describe("commands", () => {
       exec: fake.exec,
       classifier: { classify: async () => "park" },
       sonar: new SonarClient("key", undefined, gateFetch("OK")),
-      tirion: new TirionLauncher(fake.exec, "tirion"),
+      tirion: new TirionLauncher(fake.exec, "chatgpt", "tirion"),
       sleep: async () => undefined,
       gateTimeoutMs: 0,
       pollMs: 1,
@@ -566,7 +604,7 @@ describe("commands", () => {
     expect(report.items[0]?.file).toBe("a.ts");
     expect(report.items[0]?.outcome.stop?.kind).toBe("merged");
     expect(fake.state.merged).toBe(true);
-    const again = await runFork(opts(stateDir), { exec: fake.exec, classifier: { classify: async () => "park" }, sonar: new SonarClient("key", undefined, gateFetch("OK")), tirion: new TirionLauncher(fake.exec, "tirion") });
+    const again = await runFork(opts(stateDir), { exec: fake.exec, classifier: { classify: async () => "park" }, sonar: new SonarClient("key", undefined, gateFetch("OK")), tirion: new TirionLauncher(fake.exec, "chatgpt", "tirion") });
     expect(again.items).toEqual([]);
   });
 
@@ -580,7 +618,7 @@ describe("commands", () => {
       exec: fake.exec,
       classifier: { classify: async () => "park" },
       sonar: new SonarClient("key", undefined, gateFetch("OK")),
-      tirion: new TirionLauncher(fake.exec, "tirion"),
+      tirion: new TirionLauncher(fake.exec, "chatgpt", "tirion"),
       now: () => clock.now,
       sleep: async (ms) => {
         slept = ms;

@@ -22,6 +22,8 @@ const TEMPLATES = fileURLToPath(new URL("../templates/fork/", import.meta.url));
 export interface CommonOpts {
   /** The fork, owner/name. */
   repo: string;
+  /** Tirion Provider profile to use for every build turn. */
+  providerProfile: string;
   /** The GitHub owner the fork must belong to. Upstream is never touched. */
   owner: string;
   stateDir: string;
@@ -230,12 +232,14 @@ const STALE_RUN_MS = 60_000;
 
 /** harvest -> triage -> (per item) fix -> verify -> PR -> gate -> merge. */
 export async function runFork(opts: RunOpts, deps: RunDeps, log?: RunLog): Promise<RunReport> {
+  if (opts.providerProfile.trim() === "" || /\s/.test(opts.providerProfile)) throw new UsageError("a valid --provider-profile is required");
   requireSonarKey(opts.sonarProjectKey);
   requireAbsolute(opts.stateDir);
   const exec = deps.exec;
   const gh = new GhOps(exec);
   const git = new GitOps(exec);
   const runLog = log ?? new RunLog(defaultLogPath(new Date(), join(opts.stateDir, "logs")));
+  runLog.append("run.start", { repo: opts.repo, providerProfile: opts.providerProfile });
   const fork = await checkedFork(gh, opts);
   mkdirSync(opts.stateDir, { recursive: true });
   const repoDir = join(opts.stateDir, "clones", fork.nameWithOwner.replace("/", "__"));
@@ -260,7 +264,7 @@ export async function runFork(opts: RunOpts, deps: RunDeps, log?: RunLog): Promi
     git,
     gh,
     sonar: deps.sonar ?? new SonarClient(opts.sonarProjectKey, process.env["SONAR_TOKEN"]),
-    tirion: deps.tirion ?? new TirionLauncher(exec),
+    tirion: deps.tirion ?? new TirionLauncher(exec, opts.providerProfile),
     exec,
     recorder,
     fork,

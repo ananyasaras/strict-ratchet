@@ -11,7 +11,7 @@ import {
   toolStep,
   type AgentWorkflowCheckpoint,
 } from "@future-agi/omega-core";
-import { buildTask, CHECK_CMD, FIXER_MODEL, FIXER_PROVIDER, installCheck, writeTask, type TirionLauncher } from "../fixer.js";
+import { buildTask, CHECK_CMD, installCheck, writeTask, type TirionLauncher } from "../fixer.js";
 import type { Exec } from "../exec.js";
 import type { GhOps, RepoInfo } from "../gh.js";
 import type { GitOps } from "../git.js";
@@ -262,6 +262,28 @@ export async function processItem(item: HarvestItem, d: FlowDeps): Promise<ItemO
   const now = d.now ?? (() => new Date());
   const ctx = loadCtx(d, item);
   const save = () => saveJson(itemPath(d, item.fileId, "json"), ctx);
+  const taskPath = join(d.stateDir, "tasks", `${ctx.fileId}.${ctx.attempt}.md`);
+  const orphanPid = await d.tirion.stopOrphan(taskPath);
+  if (orphanPid !== undefined) {
+    const baseRef = `origin/${d.fork.defaultBranch}`;
+    if (existsSync(ctx.worktree)) await d.git.resetTo(ctx.worktree, baseRef);
+    ctx.before = undefined;
+    ctx.originalSource = undefined;
+    ctx.fixCommits = undefined;
+    ctx.verify = undefined;
+    ctx.sonarIssues = undefined;
+    ctx.emitDiff = undefined;
+    ctx.lintOutput = undefined;
+    ctx.bannedLines = undefined;
+    ctx.prNumber = undefined;
+    ctx.prUrl = undefined;
+    ctx.gateWaitStartedAt = undefined;
+    ctx.waitUntil = undefined;
+    ctx.stop = undefined;
+    clearCheckpoint(d, ctx.fileId);
+    save();
+    d.log.append("fixer.orphan_recovered", { fileId: ctx.fileId, pid: orphanPid, resetTo: baseRef, attempt: ctx.attempt });
+  }
 
   if (ctx.waitUntil && now().getTime() < Date.parse(ctx.waitUntil)) {
     return outcome(d, ctx, { kind: "wait", reason: `waiting for reset until ${ctx.waitUntil}` });
@@ -380,16 +402,16 @@ async function runWorkflow(item: HarvestItem, ctx: ItemCtx, d: FlowDeps, save: (
       taskPath,
       buildTask({ file: ctx.file, diags, reproduceCommand: CHECK_CMD, sonarIssues: ctx.sonarIssues, emitDiff: ctx.emitDiff, lintOutput: ctx.lintOutput, bannedLines: ctx.bannedLines }),
     );
-    d.log.append("fixer.start", { fileId: ctx.fileId, attempt: ctx.attempt, errors: diags.length });
+    d.log.append("fixer.start", { fileId: ctx.fileId, attempt: ctx.attempt, errors: diags.length, providerProfile: d.tirion.providerProfile });
     const r = await d.tirion.run(taskPath, ctx.worktree);
     ctx.costUsd += r.costUsd ?? 0;
     ctx.costMicros = (ctx.costMicros ?? 0) + (r.costMicros ?? 0);
     ctx.coveredUsd = (ctx.coveredUsd ?? 0) + (r.coveredUsd ?? 0);
     ctx.coveredMicros = (ctx.coveredMicros ?? 0) + (r.coveredMicros ?? 0);
     if (r.sessionId) ctx.sessions = [...(ctx.sessions ?? []), r.sessionId];
-    ctx.fixerProvider = FIXER_PROVIDER;
-    ctx.fixerModel = r.models?.[0] ?? FIXER_MODEL;
-    d.log.append("fixer.end", { fileId: ctx.fileId, status: r.status, costUsd: r.costUsd ?? null, costMicros: r.costMicros ?? null, coveredUsd: r.coveredUsd ?? null, coveredMicros: r.coveredMicros ?? null, sessionId: r.sessionId ?? null, models: r.models ?? null, reasoningEffort: r.reasoningEffort ?? null, totalCostUsd: ctx.costUsd, detail: r.detail });
+    ctx.fixerProvider = d.tirion.providerProfile;
+    ctx.fixerModel = r.models?.[0];
+    d.log.append("fixer.end", { fileId: ctx.fileId, status: r.status, providerProfile: d.tirion.providerProfile, costUsd: r.costUsd ?? null, costMicros: r.costMicros ?? null, coveredUsd: r.coveredUsd ?? null, coveredMicros: r.coveredMicros ?? null, sessionId: r.sessionId ?? null, models: r.models ?? null, reasoningEffort: r.reasoningEffort ?? null, totalCostUsd: ctx.costUsd, detail: r.detail });
     if (r.status === "usage_limit") {
       const until = r.resetAt ?? new Date(now().getTime() + (d.defaultWaitMs ?? 5 * 3600_000)).toISOString();
       ctx.waitUntil = until;

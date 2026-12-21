@@ -1,5 +1,5 @@
 import { reasonCounts } from "../src/commands.js";
-import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { PROJECT_ROOT } from "../src/config.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -176,15 +176,15 @@ describe("fixer", () => {
     expect(readFileSync(p, "utf8")).toBe("hi");
   });
   it("launches headless with the exact flags and never allows network", async () => {
-    const args = tirionArgs("/t/task.md", "/w");
-    expect(args).toEqual(["-p", "@/t/task.md", "--cd", "/w", "--access", "workspace", "--prompt-permission-mode", "fail-on-ask", "--format", "result-json", "--timeout", "900", "--no-memory-auto-save", "--build-base-model", "claude-sonnet-5-5", "--reasoning-effort", "medium"]);
+    const args = tirionArgs("/t/task.md", "/w", "chatgpt");
+    expect(args).toEqual(["-p", "@/t/task.md", "--cd", "/w", "--access", "workspace", "--prompt-permission-mode", "fail-on-ask", "--format", "result-json", "--timeout", "900", "--no-memory-auto-save", "--build-provider-profile", "chatgpt", "--reasoning-effort", "medium"]);
     expect(args.join(" ")).not.toContain("allow-network");
     let seen: { cmd: string; args: string[]; cwd: string | undefined } | undefined;
     const exec: Exec = async (cmd, a, o) => {
       seen = { cmd, args: a, cwd: o?.cwd };
       return ok(JSON.stringify({ outcome: { status: "ok" }, usage: { nested: { total_cost: 1.25 } } }));
     };
-    const r = await new TirionLauncher(exec, "tirion").run("/t/task.md", "/w");
+    const r = await new TirionLauncher(exec, "chatgpt", "tirion").run("/t/task.md", "/w");
     expect(seen).toEqual({ cmd: "tirion", args, cwd: "/w" });
     expect(r).toMatchObject({ status: "ok", costUsd: 1.25 });
   });
@@ -216,8 +216,40 @@ describe("fixer task and retry", () => {
   it("gives Tirion a per-file check, tells it other files' errors are expected", () => {
     const t = buildTask({ file: "a.ts", diags: [], reproduceCommand: CHECK_CMD });
     expect(t).toContain("sh .ratchet-check.sh");
+    expect(t).toContain("Run the check exactly as written");
+    expect(t).not.toContain("If the check command itself is refused, run");
+    expect(t).toContain("If the exact check command is denied, stop and report the denial");
     expect(t).toContain("OTHER files: they are expected");
     expect(t).toContain("no pipes");
+  });
+  it("requires and routes a provider profile for fixer and preflight calls", async () => {
+    expect(() => tirionArgs("/task", "/worktree", "")).toThrow(/Provider profile is required/);
+    const calls: { args: string[]; cwd?: string }[] = [];
+    const exec: Exec = async (_cmd, args, options) => {
+      calls.push({ args, cwd: options?.cwd });
+      return { code: 0, stdout: "{}", stderr: "" };
+    };
+    const launcher = new TirionLauncher(exec, "chatgpt", "tirion");
+    await launcher.preflight();
+    expect(calls[0]?.args).toContain("--build-provider-profile");
+    expect(calls[0]?.args).toContain("chatgpt");
+    expect(() => new TirionLauncher(exec, "", "tirion")).toThrow(/Provider profile is required/);
+  });
+  it("writes a worker PID before execution and removes it after the child returns", async () => {
+    const dir = tmp();
+    const taskPath = join(dir, "task.md");
+    const worktree = join(dir, "worktree");
+    mkdirSync(worktree, { recursive: true });
+    let recorded = "";
+    const exec: Exec = async (_cmd, _args, options) => {
+      options?.onSpawn?.(12345);
+      recorded = readFileSync(`${taskPath}.pid`, "utf8");
+      expect(options?.detached).toBe(true);
+      return { code: 0, stdout: "{}", stderr: "" };
+    };
+    await new TirionLauncher(exec, "chatgpt", "tirion").run(taskPath, worktree);
+    expect(recorded).toBe(JSON.stringify({ pid: 12345, taskPath }));
+    expect(existsSync(`${taskPath}.pid`)).toBe(false);
   });
   it("reports the models the usage JSON names, to confirm the pin", () => {
     const out = JSON.stringify({ usage: { requests: [{ requested_model: "claude-sonnet-5-5", served_model: "claude-sonnet-5-5" }] } });
@@ -251,16 +283,16 @@ describe("fixer task and retry", () => {
   it("detects Tirion host environment markers and wraps real preflight failures", async () => {
     expect(inTirionSession({ TIRION_SHELL_EXECUTION_LINEAGE: "session" })).toBe(true);
     expect(inTirionSession({ TIRION_BIN: "tirion" })).toBe(false);
-    const bad = new TirionLauncher(async () => ({ code: 1, stdout: "", stderr: "Read-only file system: ~/.tirion" }), "tirion");
+    const bad = new TirionLauncher(async () => ({ code: 1, stdout: "", stderr: "Read-only file system: ~/.tirion" }), "chatgpt", "tirion");
     await expect(preflightTirion({}, bad)).rejects.toThrow(/Read-only file system.*run this from a normal terminal, not inside a Tirion session/);
     await expect(preflightTirion({ TIRION_SANDBOX: "1" }, bad)).rejects.toThrow(/detected an active Tirion session/);
   });
   it("reruns on exit 75 and stops once it succeeds", async () => {
     let n = 0;
     const exec: Exec = async () => (++n < 3 ? { code: 75, stdout: "", stderr: "lost" } : { code: 0, stdout: "{}", stderr: "" });
-    expect((await new TirionLauncher(exec, "tirion").run("/t", "/w")).status).toBe("ok");
+    expect((await new TirionLauncher(exec, "chatgpt", "tirion").run("/t", "/w")).status).toBe("ok");
     expect(n).toBe(3);
-    expect((await new TirionLauncher(async () => ({ code: 75, stdout: "", stderr: "" }), "tirion").run("/t", "/w")).status).toBe("connection_lost");
+    expect((await new TirionLauncher(async () => ({ code: 75, stdout: "", stderr: "" }), "chatgpt", "tirion").run("/t", "/w")).status).toBe("connection_lost");
   });
 });
 

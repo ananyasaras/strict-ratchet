@@ -19,8 +19,8 @@ const REPO = "me/fork";
 
 describe("repos.yaml", () => {
   it("parses forks, comments and quotes", () => {
-    const f = parseRepos('# c\nforks:\n  - repo: a/b\n    sonar_org: o # x\n    sonar_project: "<K>"\n  - repo: c/d\n');
-    expect(f).toEqual([{ repo: "a/b", sonarOrg: "o", sonarProject: "<K>" }, { repo: "c/d", sonarOrg: "", sonarProject: "" }]);
+    const f = parseRepos('# c\nforks:\n  - repo: a/b\n    sonar_org: o # x\n    sonar_project: "<K>"\n    provider_profile: chatgpt\n  - repo: c/d\n    provider_profile: chatgpt\n');
+    expect(f).toEqual([{ repo: "a/b", sonarOrg: "o", sonarProject: "<K>", providerProfile: "chatgpt" }, { repo: "c/d", sonarOrg: "", sonarProject: "", providerProfile: "chatgpt" }]);
   });
   it("rejects bad input", () => {
     for (const t of ["", "forks:\n", "x: 1\n", "forks:\n  - repo: nope\n", "forks:\n  - bad: 1\n", "forks:\n  ???\n", "forks:\n    repo: a/b\n"]) expect(() => parseRepos(t)).toThrow(ReposError);
@@ -42,7 +42,7 @@ const report = (kinds: (string | undefined)[], waitUntil?: string): RunReport =>
   items: kinds.map((k, i) => ({ fileId: `f${i}`, file: `f${i}.ts`, outcome: { state: undefined, stop: k ? { kind: k as "wait", reason: "r" } : undefined, costUsd: 0, prUrl: undefined, waitUntil } })),
 });
 const base = (stateDir: string): NightOpts => ({
-  forks: [{ repo: REPO, sonarOrg: "o", sonarProject: "k" }, { repo: "me/second", sonarOrg: "o", sonarProject: "<PLACEHOLDER>" }],
+  forks: [{ repo: REPO, sonarOrg: "o", sonarProject: "k", providerProfile: "chatgpt" }, { repo: "me/second", sonarOrg: "o", sonarProject: "<PLACEHOLDER>", providerProfile: "chatgpt" }],
   hours: 3, stateDir, maxItems: 3, heartbeatMs: DEFAULTS.heartbeatMs, harvestEveryMs: DEFAULTS.harvestEveryMs,
 });
 const events = (log: RunLog) => readFileSync(log.path, "utf8").trim().split("\n").map((l) => JSON.parse(l) as { event: string; [k: string]: unknown });
@@ -81,7 +81,7 @@ describe("night loop", () => {
     const deadlines: number[] = [];
     let calls = 0;
     let syncCalls = 0;
-    const lines = await nightWithReport({ ...base(tmp()), hours: 0.25, forks: [{ repo: REPO, sonarOrg: "o", sonarProject: "k" }] }, {
+    const lines = await nightWithReport({ ...base(tmp()), hours: 0.25, forks: [{ repo: REPO, sonarOrg: "o", sonarProject: "k", providerProfile: "chatgpt" }] }, {
       now: k.now,
       sleep: k.sleep,
       runFork: async (o) => {
@@ -122,7 +122,7 @@ describe("night loop", () => {
       },
       syncFork: async () => "up_to_date",
     };
-    const sum = await runNight({ ...base(stateDir), hours: 1, forks: [{ repo: REPO, sonarOrg: "o", sonarProject: "k" }] }, deps, log);
+    const sum = await runNight({ ...base(stateDir), hours: 1, forks: [{ repo: REPO, sonarOrg: "o", sonarProject: "k", providerProfile: "chatgpt" }] }, deps, log);
     const data = collectReport({ stateDir: tmp(), logDirs: [join(stateDir, "missing")], now: new Date() });
     const logData = collectReport({ stateDir: tmp(), logDirs: [join(stateDir, "logs"), stateDir], now: new Date() });
     expect(sum.cycles).toBeGreaterThan(0);
@@ -138,7 +138,7 @@ describe("night loop", () => {
     const log = new RunLog(join(tmp(), "w.jsonl"), k.now);
     let n = 0;
     const deps: NightDeps = { now: k.now, sleep: k.sleep, runFork: async () => { n += 1; return report(["wait"], "2026-12-21T01:00:00Z"); }, syncFork: async () => "synced" };
-    const sum = await runNight({ ...base(tmp()), hours: 1, forks: [{ repo: REPO, sonarOrg: "o", sonarProject: "k" }] }, deps, log);
+    const sum = await runNight({ ...base(tmp()), hours: 1, forks: [{ repo: REPO, sonarOrg: "o", sonarProject: "k", providerProfile: "chatgpt" }] }, deps, log);
     expect(n).toBe(6);
     expect(sum.states[REPO]).toBe("waiting_for_reset");
     expect(events(log).filter((e) => e.event === "night.waiting_for_reset")[0]?.until).toBe("2026-12-21T01:00:00Z");
@@ -149,7 +149,7 @@ describe("night loop", () => {
     const rep: RunReport = report(["wait", "wait", "wait"]);
     const times = ["2026-12-21T05:00:00.000Z", "2026-12-21T01:30:00.000Z", "2026-12-20T23:59:59.000Z"];
     rep.items.forEach((it, i) => { it.outcome.waitUntil = times[i]; });
-    await runNight({ ...base(tmp()), hours: 0.1, forks: [{ repo: REPO, sonarOrg: "o", sonarProject: "k" }] }, { now: k.now, sleep: k.sleep, runFork: async () => rep, syncFork: async () => "up_to_date" }, log);
+    await runNight({ ...base(tmp()), hours: 0.1, forks: [{ repo: REPO, sonarOrg: "o", sonarProject: "k", providerProfile: "chatgpt" }] }, { now: k.now, sleep: k.sleep, runFork: async () => rep, syncFork: async () => "up_to_date" }, log);
     expect(events(log).find((e) => e.event === "night.waiting_for_reset")?.until).toBe("2026-12-20T23:59:59.000Z");
   });
   it("picks the genuinely earliest reset across UTC offsets and ignores unparseable values", async () => {
@@ -159,7 +159,7 @@ describe("night loop", () => {
     // 03:00+05:00 is 22:00Z the day before: earliest, though it sorts last as a string.
     const times = ["2026-12-21T01:00:00Z", "2026-12-21T03:00:00+05:00", "not a date", "2026-12-21T00:30:00-02:00"];
     rep.items.forEach((it, i) => { it.outcome.waitUntil = times[i]; });
-    await runNight({ ...base(tmp()), hours: 0.1, forks: [{ repo: REPO, sonarOrg: "o", sonarProject: "k" }] }, { now: k.now, sleep: k.sleep, runFork: async () => rep, syncFork: async () => "up_to_date" }, log);
+    await runNight({ ...base(tmp()), hours: 0.1, forks: [{ repo: REPO, sonarOrg: "o", sonarProject: "k", providerProfile: "chatgpt" }] }, { now: k.now, sleep: k.sleep, runFork: async () => rep, syncFork: async () => "up_to_date" }, log);
     expect(events(log).find((e) => e.event === "night.waiting_for_reset")?.until).toBe("2026-12-21T03:00:00+05:00");
     expect(byInstant("x", "x")).toBe(0);
     expect(byInstant("2026-12-21T01:00:00Z", "2026-12-21T01:00:00Z")).toBe(0);
@@ -177,22 +177,22 @@ describe("night loop", () => {
       runFork: async () => { n += 1; if (n === 1) throw new Error("boom"); return report([]); },
       syncFork: async () => { throw new Error("sync down"); },
     };
-    const sum = await runNight({ ...base(tmp()), hours: 0.5, forks: [{ repo: REPO, sonarOrg: "o", sonarProject: "k" }] }, deps, log);
+    const sum = await runNight({ ...base(tmp()), hours: 0.5, forks: [{ repo: REPO, sonarOrg: "o", sonarProject: "k", providerProfile: "chatgpt" }] }, deps, log);
     const names = events(log).map((e) => e.event);
     expect(names).toContain("night.error");
     expect(sum.states[REPO]).toBe("idle");
     const k2 = clock();
     const log2 = new RunLog(join(tmp(), "s.jsonl"), k2.now);
     let m = 0;
-    await runNight({ ...base(tmp()), hours: 0.2, forks: [{ repo: REPO, sonarOrg: "o", sonarProject: "k" }] }, { now: k2.now, sleep: k2.sleep, runFork: async () => { m += 1; return report([]); }, syncFork: async () => (m < 3 ? "synced" : "diverged") }, log2);
+    await runNight({ ...base(tmp()), hours: 0.2, forks: [{ repo: REPO, sonarOrg: "o", sonarProject: "k", providerProfile: "chatgpt" }] }, { now: k2.now, sleep: k2.sleep, runFork: async () => { m += 1; return report([]); }, syncFork: async () => (m < 3 ? "synced" : "diverged") }, log2);
     expect(m).toBeGreaterThanOrEqual(3);
   });
-  it("runs preflight before baselines or loop work and refuses failures", async () => {
+  it("runs profile-specific preflight before baselines or loop work and refuses failures", async () => {
     const k = clock();
     const log = new RunLog(join(tmp(), "preflight.jsonl"), k.now);
     const order: string[] = [];
-    await expect(runNight({ ...base(tmp()), hours: 0.1, forks: [{ repo: REPO, sonarOrg: "o", sonarProject: "k" }] }, {
-      now: k.now, sleep: k.sleep, preflight: async () => { order.push("preflight"); throw new Error("preflight real error"); },
+    await expect(runNight({ ...base(tmp()), hours: 0.1, forks: [{ repo: REPO, sonarOrg: "o", sonarProject: "k", providerProfile: "chatgpt" }] }, {
+      now: k.now, sleep: k.sleep, preflight: async (profiles) => { expect(profiles).toEqual(["chatgpt"]); order.push("preflight"); throw new Error("preflight real error"); },
       baseline: async () => { order.push("baseline"); return 1; }, runFork: async () => { order.push("run"); return report([]); }, syncFork: async () => "up_to_date",
     }, log)).rejects.toThrow("preflight real error");
     expect(order).toEqual(["preflight"]);
@@ -208,14 +208,14 @@ describe("night loop", () => {
         return { fork: REPO, reasons: {}, items: [{ fileId: `f${calls}`, file: `f${calls}.ts`, outcome: { state: undefined, stop: { kind: "wait", code: "provider_error", reason: "read-only sandbox" }, costUsd: 0, prUrl: undefined, waitUntil: undefined } }] };
       },
     };
-    await runNight({ ...base(tmp()), hours: 1, forks: [{ repo: REPO, sonarOrg: "o", sonarProject: "k" }] }, deps, log);
+    await runNight({ ...base(tmp()), hours: 1, forks: [{ repo: REPO, sonarOrg: "o", sonarProject: "k", providerProfile: "chatgpt" }] }, deps, log);
     expect(calls).toBe(3);
     expect(events(log).some((e) => e.event === "night.provider_circuit_breaker")).toBe(true);
   });
   it("ends at once when every fork is skipped", async () => {
     const k = clock();
     const log = new RunLog(join(tmp(), "x.jsonl"), k.now);
-    const sum = await runNight({ ...base(tmp()), forks: [{ repo: "a/b", sonarOrg: "", sonarProject: "k" }] }, { now: k.now, sleep: k.sleep, runFork: async () => report([]), syncFork: async () => "up_to_date" }, log);
+    const sum = await runNight({ ...base(tmp()), forks: [{ repo: "a/b", sonarOrg: "", sonarProject: "k", providerProfile: "chatgpt" }] }, { now: k.now, sleep: k.sleep, runFork: async () => report([]), syncFork: async () => "up_to_date" }, log);
     expect(sum.skipped).toEqual(["a/b"]);
   });
 });
@@ -300,7 +300,7 @@ describe("night and report commands", () => {
     let seen: NightOpts | undefined;
     const deps = d({ night: async (o) => { seen = o; return ["night: ok"]; } });
     const ok1 = await call(["night", "--hours", "2"], deps);
-    expect(ok1).toEqual({ code: 0, lines: ["night: ok"] });
+    expect(ok1).toEqual({ code: 0, lines: ["provider profiles: chatgpt", "night: ok"] });
     expect(seen?.hours).toBe(2);
     expect(seen?.forks).toHaveLength(2);
     expect(seen?.maxItems).toBe(DEFAULTS.maxItems);

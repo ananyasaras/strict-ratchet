@@ -3,11 +3,12 @@ export interface ForkCfg {
   repo: string;
   sonarOrg: string;
   sonarProject: string;
+  providerProfile: string;
 }
 
 export class ReposError extends Error {}
 
-const KEYS: Record<string, keyof ForkCfg> = { repo: "repo", sonar_org: "sonarOrg", sonar_project: "sonarProject" };
+const KEYS: Record<string, keyof ForkCfg> = { repo: "repo", sonar_org: "sonarOrg", sonar_project: "sonarProject", provider_profile: "providerProfile" };
 
 const unquote = (v: string): string => {
   const t = v.trim();
@@ -15,8 +16,8 @@ const unquote = (v: string): string => {
 };
 
 /**
- * Reads the small YAML subset repos.yaml uses: a `forks:` list of maps with `repo`, `sonar_org` and
- * `sonar_project` scalars. Comments (`#`) and blank lines are ignored.
+ * Reads the small YAML subset repos.yaml uses: a `forks:` list of maps with `repo`, `sonar_org`,
+ * `sonar_project` and `provider_profile` scalars. Comments (`#`) and blank lines are ignored.
  */
 export function parseRepos(text: string): ForkCfg[] {
   const forks: Partial<ForkCfg>[] = [];
@@ -41,6 +42,7 @@ export function parseRepos(text: string): ForkCfg[] {
   if (forks.length === 0) throw new ReposError("repos.yaml lists no forks");
   return forks.map((f, n) => {
     if (!f.repo || !/^[^/\s]+\/[^/\s]+$/.test(f.repo)) throw new ReposError(`fork ${n + 1}: repo must be owner/name`);
-    return { repo: f.repo, sonarOrg: f.sonarOrg ?? "", sonarProject: f.sonarProject ?? "" };
+    if (!f.providerProfile || /\s/.test(f.providerProfile)) throw new ReposError(`fork ${n + 1}: provider_profile must name a Tirion Provider profile`);
+    return { repo: f.repo, sonarOrg: f.sonarOrg ?? "", sonarProject: f.sonarProject ?? "", providerProfile: f.providerProfile };
   });
 }

@@ -30,7 +30,7 @@ export interface CliDeps {
   report?(stateDir: string, runsDir: string, since: Date | undefined): { md: string; html: string };
   requeue?(fileId: string, stateDir: string): Promise<{ file: string; removedWorktree: boolean }>;
   requeueMatching?(match: string, since: Date, stateDir: string, logDirs: string[]): Promise<string[]>;
-  preflight?(env: Record<string, string | undefined>): Promise<void>;
+  preflight?(providerProfile: string, env: Record<string, string | undefined>): Promise<void>;
   env: Record<string, string | undefined>;
 }
 
@@ -39,7 +39,7 @@ function defaultDeps(): CliDeps {
   const fileEnv = existsSync(envPath) ? parseEnv(readFileSync(envPath, "utf8")) : {};
   return {
     env: { ...fileEnv, ...process.env },
-    preflight: (env) => preflightTirion(env, new TirionLauncher(realExec)),
+    preflight: (providerProfile, env) => preflightTirion(env, new TirionLauncher(realExec, providerProfile)),
     initFork: (o) => initFork(o, realExec, new RunLog(defaultLogPath(new Date(), `${o.stateDir}/logs`))),
     run: (o) => runFork(o, { exec: realExec }),
     night: (o, log, runsDir) =>
@@ -49,7 +49,9 @@ function defaultDeps(): CliDeps {
           runFork: (ro, l) => runFork(ro, { exec: realExec }, l),
           syncFork: (repo) => new GhOps(realExec).syncFork(repo),
           baseline: (ro, l) => recordBaseline(ro, realExec, l),
-          preflight: () => preflightTirion({ ...fileEnv, ...process.env }, new TirionLauncher(realExec)),
+          preflight: async (profiles) => {
+            for (const profile of profiles) await preflightTirion({ ...fileEnv, ...process.env }, new TirionLauncher(realExec, profile));
+          },
           now: () => new Date(),
           sleep: (ms) => new Promise<void>((r) => setTimeout(r, ms)),
         },
@@ -79,6 +81,7 @@ export function commonOpts(argv: string[], env: Record<string, string | undefine
       repo: { type: "string" },
       owner: { type: "string" },
       "max-items": { type: "string" },
+      "provider-profile": { type: "string" },
       "sonar-org": { type: "string" },
       "sonar-project": { type: "string" },
       "state-dir": { type: "string" },
@@ -92,6 +95,7 @@ export function commonOpts(argv: string[], env: Record<string, string | undefine
   return {
     repo: values.repo,
     owner,
+    providerProfile: values["provider-profile"] ?? env["TIRION_BUILD_PROVIDER_PROFILE"] ?? "",
     stateDir: resolveStateDir(values["state-dir"]),
     sonarOrg: values["sonar-org"] ?? env["SONAR_ORG"] ?? "",
     sonarProjectKey: values["sonar-project"] ?? env["SONAR_FORK_PROJECT_KEY"] ?? "",
@@ -136,6 +140,7 @@ export async function main(argv: string[], out: (line: string) => void = console
       const stateDir = resolveStateDirIn(PROJECT_ROOT, values["state-dir"] ?? "runs/state");
       const runsDir = join(PROJECT_ROOT, "runs");
       const opts: NightOpts = { forks: parseRepos(readFileSync(cfgPath, "utf8")), hours, stateDir, maxItems, heartbeatMs: DEFAULTS.heartbeatMs, harvestEveryMs: DEFAULTS.harvestEveryMs };
+      out(`provider profiles: ${[...new Set(opts.forks.map((fork) => fork.providerProfile))].join(", ")}`);
       const log = new RunLog(defaultLogPath(new Date(), runsDir));
       for (const l of await (deps.night ?? (async () => []))(opts, log, runsDir)) out(l);
       return 0;
@@ -168,7 +173,9 @@ export async function main(argv: string[], out: (line: string) => void = console
     }
     if (cmd === "run") {
       const opts = commonOpts(rest, deps.env);
-      await deps.preflight?.(deps.env);
+      if (!opts.providerProfile) throw new UsageError("--provider-profile <profile> is required for run");
+      out(`provider profile: ${opts.providerProfile}`);
+      await deps.preflight?.(opts.providerProfile, deps.env);
       const r = await deps.run(opts);
       out(JSON.stringify(r, null, 2));
       const counts = Object.entries(r.reasons ?? {}).map(([k, n]) => `${k}=${n}`);

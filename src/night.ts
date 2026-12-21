@@ -21,7 +21,7 @@ export interface NightDeps {
   syncFork(repo: string): Promise<SyncResult>;
   /** Records the fork's baseline (strict-only total on its default branch) in the ledger. */
   baseline?(opts: RunOpts, log: RunLog): Promise<number>;
-  preflight?(): Promise<void>;
+  preflight?(providerProfiles: string[]): Promise<void>;
   /** Starts a periodic callback independently of the work loop and returns its cancellation function. */
   startHeartbeat?(callback: () => void, intervalMs: number): () => void;
   now(): Date;
@@ -53,7 +53,7 @@ export const byInstant = (a: string, b: string): number => {
 };
 
 function runOptsFor(f: ForkCfg, opts: NightOpts, deadlineAt: number): RunOpts {
-  return { repo: f.repo, owner: f.repo.split("/")[0] ?? "", stateDir: opts.stateDir, sonarOrg: f.sonarOrg, sonarProjectKey: f.sonarProject, maxItems: opts.maxItems, wait: false, deadlineAt };
+  return { repo: f.repo, owner: f.repo.split("/")[0] ?? "", providerProfile: f.providerProfile, stateDir: opts.stateDir, sonarOrg: f.sonarOrg, sonarProjectKey: f.sonarProject, maxItems: opts.maxItems, wait: false, deadlineAt };
 }
 
 export const HEARTBEAT_INTERVAL_MS = 60_000;
@@ -65,7 +65,9 @@ export const DEFAULTS = { heartbeatMs: 10 * 60_000, harvestEveryMs: 60 * 60_000,
  * hourly. Every state is logged; the loop stops at the time limit.
  */
 export async function runNight(opts: NightOpts, deps: NightDeps, log: RunLog): Promise<NightSummary> {
-  await deps.preflight?.();
+  const providerProfiles = [...new Set(opts.forks.map((f) => f.providerProfile))];
+  if (providerProfiles.some((profile) => typeof profile !== "string" || profile.trim() === "" || /\s/.test(profile))) throw new Error("every fork must name a valid Tirion Provider profile");
+  await deps.preflight?.(providerProfiles);
   const start = deps.now().getTime();
   const end = start + opts.hours * 3_600_000;
   const states: Record<string, ForkState> = {};
@@ -83,7 +85,7 @@ export async function runNight(opts: NightOpts, deps: NightDeps, log: RunLog): P
       log.append("night.skip_fork", { repo: f.repo, reason: e instanceof Error ? e.message : String(e) });
     }
   }
-  log.append("night.start", { hours: opts.hours, until: new Date(end).toISOString(), forks: active.map((f) => f.repo), skipped });
+  log.append("night.start", { hours: opts.hours, until: new Date(end).toISOString(), forks: active.map((f) => f.repo), providerProfiles: active.map((f) => ({ repo: f.repo, profile: f.providerProfile })), skipped });
   const heartbeat = () => log.append("night.heartbeat", { states: { ...states }, left_ms: Math.max(0, end - deps.now().getTime()) });
   const startHeartbeat = deps.startHeartbeat ?? ((callback: () => void, intervalMs: number) => {
     const timer = setInterval(callback, intervalMs);

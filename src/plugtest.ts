@@ -150,7 +150,7 @@ export async function plugWorker(dir: string): Promise<string | undefined> {
     git: g,
     gh: new GhOps(exec),
     sonar: new SonarClient("k", undefined, async () => ({ ok: true, status: 200, json: async () => ({ projectStatus: { status: "OK" } }) })),
-    tirion: new TirionLauncher(exec, "tirion"),
+    tirion: new TirionLauncher(exec, "chatgpt", "tirion"),
     exec,
     recorder,
     fork: { nameWithOwner: REPO, url: w.origin, isFork: true, parent: "up/fork", defaultBranch: "main" },

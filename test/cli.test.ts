@@ -11,7 +11,7 @@ const report = (kind?: "merged" | "parked") => ({
 
 function deps(kind?: "merged" | "parked", seen: RunOpts[] = []): CliDeps {
   return {
-    env: { GITHUB_OWNER: "me", SONAR_ORG: "org", SONAR_FORK_PROJECT_KEY: "key" },
+    env: { GITHUB_OWNER: "me", SONAR_ORG: "org", SONAR_FORK_PROJECT_KEY: "key", TIRION_BUILD_PROVIDER_PROFILE: "chatgpt" },
     initFork: async (o) => {
       seen.push({ ...o, maxItems: 0, wait: false });
       return { prUrl: "https://x/pull/1", skipped: false };
@@ -54,10 +54,19 @@ describe("cli", () => {
   });
   it("preflights run before invoking work and refuses on preflight failure", async () => {
     let runCalled = false;
-    const bad: CliDeps = { ...deps(), env: { TIRION_SHELL_EXECUTION_LINEAGE: "active" }, preflight: async () => { throw new Error("detected an active Tirion session; run this from a normal terminal, not inside a Tirion session"); }, run: async () => { runCalled = true; return report("merged"); } };
+    const bad: CliDeps = { ...deps(), env: { TIRION_SHELL_EXECUTION_LINEAGE: "active", TIRION_BUILD_PROVIDER_PROFILE: "chatgpt" }, preflight: async () => { throw new Error("detected an active Tirion session; run this from a normal terminal, not inside a Tirion session"); }, run: async () => { runCalled = true; return report("merged"); } };
     const result = await call(["run", "--repo", "me/fork"], bad);
     expect(result.code).toBe(1);
-    expect(result.lines[0]).toContain("run this from a normal terminal, not inside a Tirion session");
+    expect(result.lines.some((line) => line.includes("run this from a normal terminal, not inside a Tirion session"))).toBe(true);
+    expect(runCalled).toBe(false);
+  });
+  it("refuses a run without an explicit provider profile before preflight", async () => {
+    let preflightCalled = false;
+    let runCalled = false;
+    const d: CliDeps = { ...deps(), env: {}, preflight: async () => { preflightCalled = true; }, run: async () => { runCalled = true; return report("merged"); } };
+    const result = await call(["run", "--repo", "me/fork"], d);
+    expect(result).toEqual({ code: 2, lines: ["run: --provider-profile <profile> is required for run"] });
+    expect(preflightCalled).toBe(false);
     expect(runCalled).toBe(false);
   });
   it("run exits 0 when merged, 3 when not, 0 when nothing to do", async () => {
@@ -75,10 +84,10 @@ describe("cli", () => {
         throw new Error("boom");
       },
     };
-    expect(await call(["run", "--repo", "a/b"], boom)).toEqual({ code: 1, lines: ["run: boom"] });
+    expect(await call(["run", "--repo", "a/b"], boom)).toEqual({ code: 1, lines: ["provider profile: chatgpt", "run: boom"] });
   });
   it("parses flags, with env fallbacks", () => {
-    const o = commonOpts(["--repo", "me/f", "--sonar-project", "k2", "--state-dir", "s", "--wait"], {});
-    expect(o).toMatchObject({ repo: "me/f", owner: "me", sonarProjectKey: "k2", stateDir: resolveStateDir("s"), wait: true, maxItems: 1, sonarOrg: "" });
+    const o = commonOpts(["--repo", "me/f", "--provider-profile", "chatgpt", "--sonar-project", "k2", "--state-dir", "s", "--wait"], {});
+    expect(o).toMatchObject({ repo: "me/f", owner: "me", providerProfile: "chatgpt", sonarProjectKey: "k2", stateDir: resolveStateDir("s"), wait: true, maxItems: 1, sonarOrg: "" });
   });
 });
