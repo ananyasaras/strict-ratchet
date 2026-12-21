@@ -10,9 +10,7 @@ through them while you sleep: [Omega](https://github.com/future-agi/omega) coord
 progress, [Tirion](https://github.com/tirioncode/tirion) writes each fix, and nothing is merged unless the checks and
 the SonarQube quality gate pass.
 
-Built for the WeMakeDevs **Night Shift** hackathon, mainly with Tirion. Claude Code was used for the morning report
-fix and the submission cleanup.
-
+Built for the WeMakeDevs **Night Shift** hackathon with Tirion
 ## Results
 
 Measured on forks of two real TypeScript projects,
