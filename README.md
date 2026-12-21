@@ -1,160 +1,222 @@
+<div align="center">
+
 # strict-ratchet
+
+**An overnight agent crew that turns on TypeScript `strict` mode, one file and one pull request at a time.**
 
 [![ci](https://github.com/ananyasaras/strict-ratchet/actions/workflows/ci.yml/badge.svg)](https://github.com/ananyasaras/strict-ratchet/actions/workflows/ci.yml)
 [![Quality Gate](https://sonarcloud.io/api/project_badges/measure?project=ananyasaras_strict-ratchet&metric=alert_status)](https://sonarcloud.io/summary/overall?id=ananyasaras_strict-ratchet)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-An overnight agent crew that moves TypeScript codebases to `strict` mode, one file and one pull request at a time.
+Built for the WeMakeDevs **Night Shift** hackathon · Fixes by [Tirion](https://github.com/tirioncode/tirion) · Agents on [Omega](https://github.com/future-agi/omega) · Gated by [SonarQube Cloud](https://sonarcloud.io)
 
-Turning on `strict` in an existing project surfaces hundreds of errors, so it rarely gets done. strict-ratchet works
-through them while you sleep: [Omega](https://github.com/future-agi/omega) coordinates the agents and saves their
-progress, [Tirion](https://github.com/tirioncode/tirion) writes each fix, and nothing is merged unless the checks and
-the SonarQube quality gate pass.
+[Demo video](⟨fill in⟩) · [Latest morning report](runs/report-2026-12-21T19-13-55-688Z.md) · [Run logs](runs/)
 
-Built for the WeMakeDevs **Night Shift** hackathon, mainly with Tirion.
+</div>
+
+---
+
+## The problem
+
+`TypeError: Cannot read properties of undefined` is one of the most common crashes in JavaScript. TypeScript can catch
+it before it ships, but only with `strict` mode on.
+
+Projects that started without `strict` rarely turn it on later. In our fork of
+[obsidian-linter](https://github.com/ananyasaras/obsidian-linter), switching it on surfaces over 500 errors, about
+8 in 10 of them about values that may be `null` or `undefined`. Fixing them all at once means one huge pull request
+nobody can review, so `strict` stays off.
+
+A real one, from `src/rules/remove-trailing-punctuation-in-heading.ts`:
+
+```ts
+class RemoveTrailingPunctuationInHeadingOptions {
+  punctuationToRemove?: string = '.,;:!。，；：！';
+}
+// ...
+while (endOfHeadingText > 0 && options.punctuationToRemove.includes(/* ... */)) {
+//                              ~~~~~~~~~~~~~~~~~~~~~~~~~~~
+// strict: 'options.punctuationToRemove' is possibly 'undefined'. (TS18048)
+```
+
+## What strict-ratchet does
+
+Every night it works through those errors for you, one file at a time:
+
+1. **Finds** every error that appears only with `strict` on, and queues the files with the fewest first.
+2. **Fixes** one file with Tirion, running headless in its own git worktree.
+3. **Proves** the fix changed types only: the compiled JavaScript must be identical.
+4. **Opens** a small pull request and waits for CI and the SonarQube quality gate.
+5. **Merges** only when everything passes. Anything it can't prove is left for a person, with the reason.
+
+For the file above, Tirion removed one character: the option always has a default, so the `?` goes and TypeScript can
+check every use of it. The compiled JavaScript is byte-identical, CI and the gate passed, and the crew merged it on its
+own: [obsidian-linter#12](https://github.com/ananyasaras/obsidian-linter/pull/12).
+
+Once a file is clean, the fork's CI fails any later change that adds a strict error back, so the count only goes down.
+
+## Try it on your repo
+
+See your own strict-mode debt in seconds. No tokens, no network, nothing is changed:
+
+```sh
+node dist/cli.js scan /path/to/your/typescript/repo
+```
+
+It lists every file's strict-only errors, fewest first, with totals.
 
 ## Results
 
-Measured on forks of two real TypeScript projects,
-[obsidian-linter](https://github.com/ananyasaras/obsidian-linter) and
-[express-openapi-validator](https://github.com/ananyasaras/express-openapi-validator), as of 21 December 2026:
+Forks of two real open-source TypeScript projects, first runs 19 to 22 December 2026:
 
-| Strict-only errors removed | Files fixed and merged | Parked with a reason |
-|---:|---:|---:|
-| 47 of 847 (5.5%) | 24 | 39 |
+| Project | Strict errors | Files merged | Needs a person | Left alone, with reason |
+| --- | ---: | ---: | ---: | ---: |
+| [obsidian-linter](https://github.com/ananyasaras/obsidian-linter) | 515 → **476** | 19 | 5 | 31 |
+| [express-openapi-validator](https://github.com/ananyasaras/express-openapi-validator) | 332 → **324** | 5 | 6 | 8 |
+| **Total** | 847 → **800** | **24** | **11** | **39** |
 
-Yield is low: more files were parked than merged, and the parked reasons are the work list. The full list, with a link
-to each pull request, is in the [latest morning report](runs/report-2026-12-21T19-13-55-688Z.md).
+The yield is honest, not impressive: more files were left alone than merged. The biggest causes are files where strict
+mode and the project's own lint rules disagree, and files the triage step held back. Each one is listed with its reason
+in the morning report, which makes it the next day's work list.
 
 ## How it works
 
 ```mermaid
 flowchart LR
-    H[Harvester<br/>TypeScript compiler] -->|handoff| T[Triage<br/>rules + local model]
-    T -->|risky| P[Human review]
+    H[Harvester<br/>TypeScript compiler] -->|Omega handoff| T[Triage<br/>rules + local model]
+    T -->|risky| P[Needs a person]
     T -->|safe| F[Fixer<br/>headless Tirion]
-    F --> V{Verifier}
-    V -->|fail, one retry| F
+    F --> V{Verifier<br/>no model}
+    V -->|fail: one retry with the evidence| F
+    V -->|still failing| X[Left alone, with reason]
     V -->|pass| R[Pull request]
-    R --> G{CI + SonarQube gate}
+    R --> G{CI + SonarQube<br/>quality gate}
     G -->|green| M[Merge]
-    G -->|red| P
+    G -->|red or no verdict| P
 ```
 
-| Agent | Job |
-| --- | --- |
-| Harvester | Finds the errors that appear only with `strict` on, per file, and queues the files. |
-| Triage | Takes each file by Omega handoff. Skips generated code, sends risky files (public `.d.ts`, more than 30 errors) to a person, and asks a local Ollama model about unclear ones. |
-| Fixer | Runs `tirion` headless in a git worktree of its own, with permission prompts failing closed. |
-| Verifier | Plain code, no model (see below). |
-| Merger | Plain code. Merges only on green CI and a passing SonarQube quality gate. |
+| Agent | Role | Model |
+| --- | --- | --- |
+| **Harvester** | Compiles the project with and without `strict` and keeps the difference, per file. | none (TypeScript compiler API) |
+| **Triage** | Receives each file by Omega handoff. Rules skip generated and vendored code and send public `.d.ts` files and files with more than 30 errors to a person. For the unclear middle, an Omega agent asks a local model. | `qwen3:4b` via Ollama, through Omega |
+| **Fixer** | Runs `tirion` headless in the file's own worktree, with workspace-only access and permission prompts failing closed. It never pushes. | through Tirion |
+| **Verifier** | Checks the fix (see below). | none |
+| **Merger** | Opens the pull request, polls the SonarQube gate and merges only when every check is green. | none |
 
-Harvester and Triage run on Omega with scripted, deterministic models. Language models are used only by the Fixer and,
-for unclear files, by Triage.
+Omega runs each file as a checkpointed workflow, `prepare → fix → verify → publish → gate`, on a durable queue. Every
+git and GitHub action is plain, deterministic code; no model ever pushes or merges.
 
-## Why the morning's work can be trusted
+## Why a merge can be trusted
 
-A fix is published only if all of these hold:
+A fix is published only if **all** of these hold:
 
-- the file has no strict errors left, and no other file gained one;
-- the emitted JavaScript is unchanged, so the edit is types only;
+- the target file has no strict errors left, and no other file gained one;
 - only the target file changed;
-- the diff adds no `any`, `!`, `as unknown as`, `@ts-ignore` or `@ts-expect-error`;
+- the compiled JavaScript is identical before and after, so runtime behaviour cannot have changed;
+- the diff adds no `any`, non-null `!`, `as unknown as`, `@ts-ignore` or `@ts-expect-error`;
 - the project's own build, tests, typecheck and lint pass.
 
-It is merged only if CI is green and the SonarQube quality gate passes. Anything else is retried once with the evidence,
-then parked with its reason for a person to read. Force pushes are never used.
+It is merged only when CI is green **and** the SonarQube quality gate passes on the pull request. A failed check gets
+one retry with the evidence; after that the file is left alone with its reason. Force pushes are never used, and
+upstream repositories are never touched.
 
-## Surviving a crash
+## Pull the plug
 
-Each file is an Omega workflow (`prepare → fix → verify → publish → gate`) with a checkpoint and a durable tool
-journal. On restart the crew:
+The crew is built to be killed mid-job. On restart it:
 
-- stops any fixer process left over from the dead run and discards its unfinished edits;
-- reuses committed patches instead of paying for the same fix twice;
-- finds an existing pull request instead of opening a second one;
+- stops any fixer left over from the dead run and resets that file's worktree;
+- reuses a fix it already committed instead of paying for it twice;
+- finds the existing pull request instead of opening a second one;
 - reconciles its ledger with what GitHub says actually happened.
 
-`bash scripts/pull-the-plug.sh` kills the night loop while a fixer is working, restarts it and shows the recovery.
-
-## Morning report
-
-Every night ends with a report (Markdown and HTML) in `runs/`: files fixed, pull requests waiting for you, parked
-files with reasons, crash recoveries and model usage, with an honest one-line verdict at the top.
-
-## Try it on your repo
-
-See how far a local TypeScript project is from `strict`, with no tokens and no network:
-
 ```sh
-npm ci && npm run build
-node dist/cli.js scan ~/code/my-project
+bash scripts/pull-the-plug.sh   # kills the night loop with kill -9 while a fixer is working, restarts it, checks the same file finishes
+node dist/cli.js plug-test --runs 5   # stubbed: kills a run at different steps and checks nothing is repeated
 ```
 
-It prints the strict-only errors per file, most first, then the totals. The project needs a `tsconfig.json`, and its
-dependencies installed so types resolve.
+## The morning report
 
-## Setup
+Every run ends with a report in `runs/`: what merged, what needs you and why, what was left alone and why (lint
+failures grouped by the rule that blocked them), cost per merged file, crash recoveries, heartbeats and model usage,
+with a one-line verdict at the top.
 
-Requirements: Node.js 22.18 or later, [`tirion`](https://github.com/tirioncode/tirion) signed in to a model provider,
-[`gh`](https://cli.github.com) signed in to GitHub, and a SonarQube Cloud project for each fork you want worked on.
-[Ollama](https://ollama.com) with `qwen3:4b` is optional; without it, unclear files are skipped.
+The night also builds `runs/board.html`, an interactive version from the same logs: the error count over time, every
+merged file with its diff and timeline, the files left alone grouped by reason, and a replay of each run.
+
+Each run log comes twice: `runs/*.jsonl` for machines, and `runs/*.log`, one plain sentence per event, for people.
+
+## Quick start
+
+**Requirements:** Node.js 22.18+, [`tirion`](https://github.com/tirioncode/tirion) signed in to a model provider,
+[`gh`](https://cli.github.com) signed in to GitHub, and a SonarQube Cloud project for each fork.
+[Ollama](https://ollama.com) with `qwen3:4b` is optional; without it, unclear files go straight to the Fixer and the checks decide.
 
 ```sh
 git clone https://github.com/ananyasaras/strict-ratchet.git
 cd strict-ratchet
-npm ci
-npm run build
+npm ci && npm run build
+cp .env.example .env   # GitHub and SonarQube tokens go here; never commit it
 ```
 
-1. List your forks in `repos.yaml`, each with its SonarQube organization, project key and Tirion provider profile.
-   Only forks you own are accepted; upstream repositories are never touched. The fixer model is set by
-   `FIXER_BASE_MODEL` in `src/fixer.ts`, and the provider profile must serve it.
-2. Add a `SONAR_TOKEN` secret to each fork on GitHub and turn off SonarQube's Automatic Analysis for its project.
-3. Open the CI setup pull request on each fork, then merge it:
+1. List your forks in `repos.yaml` with their SonarQube organization, project key and Tirion provider profile. Only
+   forks you own are accepted.
+2. Add a `SONAR_TOKEN` secret to each fork and turn off SonarQube's Automatic Analysis for its project.
+3. Set up each fork's CI, then merge the pull request it opens:
 
    ```sh
    node dist/cli.js init-fork --repo <you>/<fork> --sonar-org <org> --sonar-project <key>
    ```
 
-## Run the night shift
+4. Start the night shift from a normal terminal (the crew refuses to start inside a Tirion session):
 
-Run from a normal terminal; the crew refuses to start inside a Tirion session.
+   ```sh
+   node dist/cli.js night --hours 6
+   ```
 
-```sh
-node dist/cli.js night --hours 6
-```
+## Commands
 
 | Command | What it does |
 | --- | --- |
-| `night [--hours N] [--max-items N]` | Works every fork until the time is up. `--max-items` is per fork per cycle. |
+| `night [--hours N] [--max-items N]` | Works every fork until the time is up. No new fix starts after the deadline; work in progress is saved for the next run. |
 | `report [--since <ISO date>]` | Rebuilds the morning report from the ledger and logs. |
-| `requeue <fileId>` | Puts a parked file back in the queue. `requeue --untried` does it for every parked file the fixer never started on. |
-| `scan <path>` | Strict-only errors per file for a local repo. Read-only. |
-| `plug-test [--runs N]` | Kills a stubbed run at different steps and checks that nothing is repeated. |
+| `requeue <fileId>` | Puts a file that was left alone back in the queue. |
+| `requeue --match "<text>" --since <ISO date>` | Requeues every file whose failure matches the text. |
+| `requeue --untried` | Requeues files that were held back before the Fixer ever ran. |
+| `scan <path>` | Lists strict-only errors per file for any local TypeScript repo. No tokens needed. |
+| `init-fork --repo … --sonar-org … --sonar-project …` | Adds the ratchet check and SonarQube analysis to a fork. |
+| `plug-test [--runs N]` | Crash-recovery test with stubbed workers. |
 
-No new fixer starts after the deadline; work in progress is saved and picked up by the next run.
+## Hackathon requirements
 
-## The ratchet
+| Requirement | Where |
+| --- | --- |
+| Built with Tirion | Tirion wrote the agents, tests and CI; see [Tools used](#tools-used) |
+| SonarQube Cloud, gate passing on `main` | [Quality gate](https://sonarcloud.io/summary/overall?id=ananyasaras_strict-ratchet); findings fixed and how the gate feeds Tirion: [docs/sonarqube.md](docs/sonarqube.md) |
+| Agents running on Omega | [`src/omega/`](src/omega), [`src/item/flow.ts`](src/item/flow.ts), notes in [docs/omega-notes.md](docs/omega-notes.md) |
+| 6 hours unattended, timestamped log | [`runs/⟨fill in⟩.log`](runs/) (readable) and its `.jsonl` twin |
+| Pull-the-plug test | [`scripts/pull-the-plug.sh`](scripts/pull-the-plug.sh), shown in the demo video |
+| Demo video, 3 minutes or less | [⟨fill in⟩](⟨fill in⟩) |
 
-The fork's CI fails when strict-only errors exceed the lower of `.github/ratchet-baseline.json` and the count at the
-parent commit (a pull request's base, or the previous commit on push). The count can only go down. Fix pull requests
-change only their target file, so outstanding ones never conflict over a shared baseline.
+## Limitations
 
-## Run logs
+- **Low yield so far.** 24 of the 74 files handled so far were merged. Strict mode often needs a type assertion that the target
+  project's lint rules reject; those files are left for a person rather than merged with a rule broken.
+- **Types only, by design.** A fix that would change the compiled JavaScript is never merged, even if it is correct.
+- **Large files are skipped.** Files with more than 30 strict errors, and public `.d.ts` files, go straight to a person.
+- **SonarQube Cloud Free** only analyses the main branch and pull requests to it, and offers no webhooks, so the gate is
+  polled; a gate that never answers leaves the pull request for a person.
+- Harvester-to-Triage routing in Omega is deterministic by design (scripted routing models); only the decision on unclear
+  files uses a real model.
+- Three durability tests need a root-owned `/usr/bin/git`, so they fail in sandboxes that hide file ownership.
 
-`runs/` holds, for every night, a timestamped JSON log (one event per line), a plain-sentence `.log` beside it with local
-times and one heartbeat line per ten minutes, and the morning report.
+## Tools used
 
-## Development
-
-```sh
-npm run typecheck
-npm run lint
-npm run test:coverage
-```
-
-Three durability tests require a root-owned `/usr/bin/git`, so they fail inside sandboxes that hide file ownership.
-Notes on the Omega APIs, where they differ from the documentation, are in [docs/omega-notes.md](docs/omega-notes.md).
+- **[Tirion](https://github.com/tirioncode/tirion)** was the main tool: it wrote the agents, the tests and the CI, and
+  it is the Fixer that writes every strict fix at night.
+- **[Omega](https://github.com/future-agi/omega)** runs the agents, handoffs, checkpoints and durable queue.
+- **[SonarQube Cloud](https://sonarcloud.io)** gates this repository's `main` and every fix pull request.
+- **Models, through Tirion:** Claude Sonnet 5.5 and GPT-6 Luna for fixes; `qwen3:4b` locally through Ollama for triage.
+- **Other AI tools:** Claude Code, for early scouting, the morning report totals fix, test configuration and submission
+  cleanup; and Claude, for planning, the morning report page design, the explainer videos and this README.
 
 ## License
 
