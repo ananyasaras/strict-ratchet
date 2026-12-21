@@ -11,6 +11,17 @@ parent commit (a PR's base, or the previous commit on push). Item PRs change onl
 PRs never conflict over the baseline. A fork that already has `ratchet-ci.yml` keeps its old script until the
 workflow is updated.
 
+## Recording a demo
+
+From a normal terminal (not inside a Tirion session):
+
+```sh
+bash scripts/demo.sh 20
+```
+
+It runs the night loop for 20 minutes (default 15), shows the events as they happen and saves a replayable recording in
+`demo/`. Read the recording before committing it.
+
 ## Development
 
 ```sh
