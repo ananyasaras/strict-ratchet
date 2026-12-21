@@ -28,7 +28,7 @@ describe("repos.yaml", () => {
   it("the shipped repos.yaml lists both forks", () => {
     const f = parseRepos(readFileSync(join(__dirname, "..", "repos.yaml"), "utf8"));
     expect(f.map((x) => x.repo)).toEqual(["ananyasaras/obsidian-linter", "ananyasaras/express-openapi-validator"]);
-    expect(f[1]?.sonarProject).toMatch(/^<.*>$/);
+    expect(f[1]?.sonarProject).toBe("ananyasaras_express-openapi-validator");
   });
 });
 

@@ -71,19 +71,29 @@ export class GitOps {
     if (!lstatExists(nm) && existsSync(target)) symlinkSync(target, nm);
   }
 
-  /** Paths with uncommitted changes, ignoring files git already ignores. */
+  /** Where the branch left `ref`, so commits that landed on `ref` since are not counted as ours. */
+  private async forkPoint(wt: string, ref: string): Promise<string> {
+    return (await this.git(wt, ["merge-base", ref, "HEAD"])).trim();
+  }
+
+  /** Commits on the branch that `ref` does not have. */
+  async commitsAhead(wt: string, ref: string): Promise<number> {
+    return Number((await this.git(wt, ["rev-list", "--count", `${ref}..HEAD`])).trim());
+  }
+
+  /** Paths changed since the branch left `since`, plus uncommitted ones; ignored files are left out. */
   async changedFiles(wt: string, since = "HEAD"): Promise<string[]> {
     const status = await this.git(wt, ["status", "--porcelain", "--untracked-files=all"]);
     const dirty = status
       .split("\n")
       .filter((l) => l.length > 3)
       .map((l) => l.slice(3).trim());
-    const committed = (await this.git(wt, ["diff", "--name-only", since])).split("\n").filter((l) => l !== "");
+    const committed = (await this.git(wt, ["diff", "--name-only", await this.forkPoint(wt, since)])).split("\n").filter((l) => l !== "");
     return [...new Set([...dirty, ...committed])].filter((p) => p !== "node_modules" && p !== ".ratchet-tsc.txt");
   }
 
   async diff(wt: string, since = "HEAD"): Promise<string> {
-    return this.git(wt, ["diff", since]);
+    return this.git(wt, ["diff", await this.forkPoint(wt, since)]);
   }
 
   async show(wt: string, ref: string, file: string): Promise<string> {

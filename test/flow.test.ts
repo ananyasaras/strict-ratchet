@@ -161,7 +161,7 @@ describe("per-item workflow", () => {
     expect(seen[0]).toBe("eslint .");
     const task = readFileSync(join(s.stateDir, "tasks", `${item.fileId}.1.md`), "utf8");
     expect(task).toContain("no-unnecessary-type-assertion");
-    expect(task).toContain("instead of `as`");
+    expect(task).toContain("not with a default value or a check");
   });
 
   it("parks when the repo lint fails on the retry too", async () => {
@@ -172,6 +172,88 @@ describe("per-item workflow", () => {
     expect(out.stop?.code).toBe("strict_lint_conflict");
     expect(out.stop?.reason).toContain("no-unnecessary-type-assertion");
     expect(s.fake.state.created).toBe(false);
+  });
+
+  it("does not verify after the deadline passes during the fixer, and resumes without a second fixer", async () => {
+    const clock = { now: new Date("2026-12-19T12:00:00Z") };
+    const deadline = clock.now.getTime() + 60_000;
+    const s = await setup({ tirion: (cwd) => ((clock.now = new Date(deadline + 1000)), fixAndReport(cwd)) }, "OK", clock);
+    s.deps.deadlineAt = deadline;
+    let fixerTimeout: number | undefined;
+    s.deps.tirion = new TirionLauncher((cmd, args, opts) => ((fixerTimeout = opts?.timeoutMs), s.fake.exec(cmd, args, opts)), "chatgpt", "tirion");
+
+    const out = await processItem(item, s.deps);
+    expect(out.stop).toMatchObject({ kind: "wait", reason: expect.stringContaining("before verification") });
+    expect(fixerTimeout).toBe(120_000);
+    expect(s.state()).toBe("fixing");
+
+    s.deps.deadlineAt = undefined;
+    expect((await processItem(item, s.deps)).stop?.kind).toBe("merged");
+    expect(s.fake.state.tirionCalls).toBe(1);
+  });
+
+  it("limits verification to the deadline grace and defers a cut-off check instead of parking", async () => {
+    const clock = { now: new Date("2026-12-19T12:00:00Z") };
+    const deadline = clock.now.getTime() + 60_000;
+    const s = await setup({}, "OK", clock, { name: "x", scripts: { build: "x" } });
+    s.deps.deadlineAt = deadline;
+    const exec = s.deps.exec;
+    let limit: number | undefined;
+    s.deps.exec = async (cmd, args, opts) => {
+      if (cmd !== "npm") return exec(cmd, args, opts);
+      limit = opts?.timeoutMs;
+      clock.now = new Date(deadline + 90_000);
+      return { code: 1, stdout: "", stderr: "command timed out" };
+    };
+
+    const out = await processItem(item, s.deps);
+    expect(limit).toBe(150_000);
+    expect(out.stop).toMatchObject({ kind: "wait", reason: expect.stringContaining("before verification finished") });
+    expect(s.state()).toBe("fixing");
+  });
+
+  it("does not start the retry after the deadline", async () => {
+    const clock = { now: new Date("2026-12-19T12:00:00Z") };
+    const deadline = clock.now.getTime() + 60_000;
+    const runtime = (cwd: string) => {
+      writeFileSync(join(cwd, "a.ts"), "export function f(a: number) { return a + 1; }\n");
+      return ok(JSON.stringify({ outcome: { status: "ok" } }));
+    };
+    const s = await setup({ tirion: (cwd, call) => (call === 1 ? runtime(cwd) : (writeFileSync(join(cwd, "a.ts"), FIXED), ok(JSON.stringify({ outcome: { status: "ok" } })))) }, "OK", clock, { name: "x", scripts: { build: "x" } });
+    s.deps.deadlineAt = deadline;
+    const exec = s.deps.exec;
+    // The build inside verification is where the clock runs out.
+    s.deps.exec = async (cmd, args, opts) => {
+      if (cmd === "npm") clock.now = new Date(deadline + 1000);
+      return exec(cmd, args, opts);
+    };
+
+    const out = await processItem(item, s.deps);
+    expect(out.stop).toMatchObject({ kind: "wait", reason: expect.stringContaining("before the fixer") });
+    expect(s.fake.state.tirionCalls).toBe(1);
+    expect(s.state()).toBe("fixing");
+
+    s.deps.deadlineAt = undefined;
+    expect((await processItem(item, s.deps)).stop?.kind).toBe("merged");
+    expect(s.fake.state.tirionCalls).toBe(2);
+  });
+
+  it("runs the fixer for a deferred item even after the base branch has moved", async () => {
+    const s = await setup({}, "OK");
+    s.deps.deadlineAt = s.clock.now.getTime();
+    expect((await processItem(item, s.deps)).stop?.kind).toBe("wait");
+    expect(s.fake.state.tirionCalls).toBe(0);
+
+    const work = join(s.origin.root, "work");
+    writeFileSync(join(work, "later.ts"), "export const later = 1;\n");
+    git(work, "add", "later.ts");
+    git(work, "commit", "-q", "-m", "later");
+    git(work, "push", "-q", s.origin.bare, "main");
+    await s.deps.git.ensureClone(`${s.origin.url}.git`, s.deps.repoDir);
+
+    s.deps.deadlineAt = undefined;
+    expect((await processItem(item, s.deps)).stop?.kind).toBe("merged");
+    expect(s.fake.state.tirionCalls).toBe(1);
   });
 
   it("hands a red upstream check to a human instead of merging", async () => {
@@ -243,7 +325,9 @@ describe("per-item workflow", () => {
     const task = readFileSync(join(s.stateDir, "tasks", `${item.fileId}.1.md`), "utf8");
     expect(task).toContain("non-null !: ");
     expect(task).toContain("[a][0]!");
-    expect(task).toContain("type guard, an early return or a default value");
+    expect(task).toContain("Replace non-null `!` with a type-only edit");
+    // The retry still lists the original errors, although the worktree already holds the first change.
+    expect(task).toMatch(/- line 1: TS7006/);
     const s2 = await setup({ tirion: (cwd) => bang(cwd) }, "OK");
     const o2 = await processItem(item, s2.deps);
     expect(o2.stop).toMatchObject({ kind: "parked", code: "banned_pattern" });
@@ -415,6 +499,14 @@ describe("commands", () => {
     await initFork(opts(stateDir), fake.exec, log, 5);
     const present = fakeExec(origin.url, { workflowPresent: true });
     expect((await initFork(opts(stateDir), present.exec, log)).skipped).toBe(true);
+  });
+
+  it("init-fork collects coverage with nyc in a mocha repo", async () => {
+    const origin = makeOrigin({ name: "x", scripts: { test: "mocha test" }, devDependencies: { nyc: "1" } });
+    const stateDir = mkdtempSync(join(tmpdir(), "mocha-"));
+    await initFork(opts(stateDir), fakeExec(origin.url).exec, new RunLog(join(stateDir, "l.jsonl")), 1);
+    const yml = execFileSync("git", ["-C", origin.bare, "show", "ratchet/init-ci:.github/workflows/ratchet-ci.yml"]).toString();
+    expect(yml).toContain("run: npx --no-install nyc --reporter=lcov --reporter=text-summary --check-coverage=false npm test\n");
   });
 
   it("init-fork updates its own existing ratchet/init-ci branch on rerun, from a fresh clone", async () => {
@@ -601,9 +693,12 @@ describe("commands", () => {
     const clock = { now: new Date("2026-12-19T12:00:00Z") };
     const deadlineAt = clock.now.getTime() + 1_000;
     let gatePolls = 0;
-    const fake = fakeExec(origin.url, { tirion: (cwd) => { clock.now = new Date(deadlineAt); return fixAndReport(cwd); } });
+    const fake = fakeExec(origin.url);
     const report = await runFork(opts(stateDir, { deadlineAt }), {
-      exec: fake.exec,
+      exec: async (cmd, args, o) => {
+        if (cmd === "gh" && args[0] === "pr" && args[1] === "create") clock.now = new Date(deadlineAt);
+        return fake.exec(cmd, args, o);
+      },
       classifier: { classify: async () => "park" },
       sonar: new SonarClient("key", undefined, async () => {
         gatePolls += 1;

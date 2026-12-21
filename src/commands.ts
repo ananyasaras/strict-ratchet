@@ -104,6 +104,15 @@ async function countStrictOnly(exec: Exec, wt: string): Promise<number> {
   return n;
 }
 
+/** The CI test command, writing coverage/lcov.info for Sonar. */
+function testWithCoverage(pkg: { scripts?: Record<string, string>; devDependencies?: Record<string, string> }): string {
+  const test = pkg.scripts?.["test"];
+  if (!test) return "echo no test script";
+  // mocha takes no Jest coverage flags: nyc wraps it. The repo's own thresholds are not what this job checks.
+  if (/\bmocha\b/.test(test) && pkg.devDependencies?.["nyc"]) return "npx --no-install nyc --reporter=lcov --reporter=text-summary --check-coverage=false npm test";
+  return "npm test -- --coverage --coverageReporters=lcov --coverageReporters=text";
+}
+
 /** Opens a PR on the fork that adds the CI workflow, the ratchet check and sonar-project.properties. */
 export async function initFork(opts: CommonOpts, exec: Exec, log: RunLog, baselineTotal?: number): Promise<InitForkResult> {
   requireSonarKey(opts.sonarProjectKey);
@@ -125,12 +134,11 @@ export async function initFork(opts: CommonOpts, exec: Exec, log: RunLog, baseli
   // A rerun continues our own PR branch (a normal fast-forward push), never a rebuild of it.
   if ((await git.remoteSha(wt, branch)) !== undefined) await git.resetTo(wt, `origin/${branch}`);
 
-  const pkg = JSON.parse(readFileSync(join(wt, "package.json"), "utf8")) as { scripts?: Record<string, string> };
-  const hasTests = Boolean(pkg.scripts?.["test"]);
+  const pkg = JSON.parse(readFileSync(join(wt, "package.json"), "utf8")) as { scripts?: Record<string, string>; devDependencies?: Record<string, string> };
   const vars = {
     BASE_BRANCH: base,
     BUILD_CMD: pkg.scripts?.["build"] ? "npm run build" : "echo no build script",
-    TEST_CMD: hasTests ? "npm test -- --coverage --coverageReporters=lcov --coverageReporters=text" : "echo no test script",
+    TEST_CMD: testWithCoverage(pkg),
     SONAR_ORG: opts.sonarOrg,
     SONAR_PROJECT_KEY: opts.sonarProjectKey,
     RATCHET_SCRIPT: RATCHET_SCRIPT.split("\n").join("\n          "),
@@ -189,7 +197,8 @@ export function reasonCounts(items: RunReport["items"]): Record<string, number> 
 
 /** Items the triage marked `fix` that the ledger still has in a resumable state, in queue order. */
 export function selectItems(queue: ReturnType<typeof openQueue>, ledger: Ledger, repo: string, fresh: HarvestItem[] = []): HarvestItem[] {
-  const resumable = new Set(["queued", "fixing", "waiting_for_reset", "gate_pending"]);
+  // patched, pushed and pr_open are only left behind by a killed run; its checkpoint resumes at the next step.
+  const resumable = new Set(["queued", "fixing", "patched", "pushed", "pr_open", "waiting_for_reset", "gate_pending"]);
   return queue
     .list({ state: "done" })
     .filter((q) => q.result?.["outcome"] === "fix")

@@ -66,6 +66,8 @@ export interface ItemCtx {
   costMicros?: number;
   coveredUsd?: number;
   coveredMicros?: number;
+  /** The file's strict errors before the first attempt; a retry's worktree no longer shows them. */
+  diags?: ReturnType<typeof analyzeStrict>["diags"];
   /** Emitted-JS diff from a failed verify; sent to the single retry. */
   emitDiff?: string;
   /** Lint/typecheck output from a failed verify; sent to the single retry. */
@@ -119,6 +121,10 @@ export interface ItemOutcome {
 
 const itemPath = (d: FlowDeps, id: string, ext: string) => join(d.stateDir, "items", `${id}.${ext}`);
 export const GATE_MAX_WAIT_MS = 30 * 60_000;
+/** How long a fixer already running at the deadline may still take to finish. */
+export const FIXER_GRACE_MS = 60_000;
+/** Verification commands still running this long after the deadline are killed, leaving time for the report. */
+export const VERIFY_GRACE_MS = 90_000;
 const GATE_POLL_WINDOW_MS = 5 * 60_000;
 
 export function loadCtx(d: FlowDeps, item: HarvestItem): ItemCtx {
@@ -247,6 +253,7 @@ export async function processItem(item: HarvestItem, d: FlowDeps): Promise<ItemO
     if (existsSync(ctx.worktree)) await d.git.resetTo(ctx.worktree, baseRef);
     ctx.before = undefined;
     ctx.originalSource = undefined;
+    ctx.diags = undefined;
     ctx.fixCommits = undefined;
     ctx.verify = undefined;
     ctx.sonarIssues = undefined;
@@ -324,6 +331,9 @@ async function runWorkflow(item: HarvestItem, ctx: ItemCtx, d: FlowDeps, save: (
     d.log.append("item.stop", { fileId: ctx.fileId, kind, reason, code: code ?? null });
     save();
   };
+  const pastDeadline = () => d.deadlineAt !== undefined && now().getTime() >= d.deadlineAt;
+  /** Stops without changing state, so the next run picks the item up where it is. */
+  const deferBefore = (what: string) => halt("wait", `night budget exhausted before ${what}; resumes next run`, entryOf().state);
   const RANK: State[] = ["queued", "fixing", "patched", "pushed", "pr_open", "gate_pending", "merged"];
   /** Forward-only move of the happy path: a re-run after a kill finds the state already reached and skips it. */
   const advance = (to: State) => {
@@ -367,21 +377,28 @@ async function runWorkflow(item: HarvestItem, ctx: ItemCtx, d: FlowDeps, save: (
     }
     if (ctx.attempt === 0) {
       const head = await d.git.headSha(ctx.worktree);
-      if (head !== (await d.git.defaultBranchTip(d.repoDir, base))) {
+      if ((await d.git.commitsAhead(ctx.worktree, baseRef)) > 0) {
         ctx.fixCommits = { ...ctx.fixCommits, 0: head };
         d.log.append("fix.skip", { fileId: ctx.fileId, attempt: 0, reason: "patch commit already on the branch", sha: head });
         return;
       }
     }
-    const diags = analyzeStrict(ctx.worktree).diags.filter((x) => x.file === ctx.file);
+    if (pastDeadline()) {
+      deferBefore("the fixer");
+      return;
+    }
+    const retry = ctx.attempt > 0 && ctx.diags !== undefined;
+    const diags = (retry ? ctx.diags : undefined) ?? analyzeStrict(ctx.worktree).diags.filter((x) => x.file === ctx.file);
+    ctx.diags = diags;
     await installCheck(d.exec, ctx.worktree, ctx.file);
     const taskPath = join(d.stateDir, "tasks", `${ctx.fileId}.${ctx.attempt}.md`);
     writeTask(
       taskPath,
-      buildTask({ file: ctx.file, diags, reproduceCommand: CHECK_CMD, sonarIssues: ctx.sonarIssues, emitDiff: ctx.emitDiff, lintOutput: ctx.lintOutput, bannedLines: ctx.bannedLines }),
+      buildTask({ file: ctx.file, diags, retry, reproduceCommand: CHECK_CMD, sonarIssues: ctx.sonarIssues, emitDiff: ctx.emitDiff, lintOutput: ctx.lintOutput, bannedLines: ctx.bannedLines }),
     );
     d.log.append("fixer.start", { fileId: ctx.fileId, attempt: ctx.attempt, errors: diags.length, providerProfile: d.tirion.providerProfile });
-    const r = await d.tirion.run(taskPath, ctx.worktree);
+    const left = d.deadlineAt === undefined ? undefined : Math.max(0, d.deadlineAt - now().getTime()) + FIXER_GRACE_MS;
+    const r = await d.tirion.run(taskPath, ctx.worktree, left === undefined ? undefined : Math.min(left, 960_000));
     ctx.costUsd += r.costUsd ?? 0;
     ctx.costMicros = (ctx.costMicros ?? 0) + (r.costMicros ?? 0);
     ctx.coveredUsd = (ctx.coveredUsd ?? 0) + (r.coveredUsd ?? 0);
@@ -390,7 +407,11 @@ async function runWorkflow(item: HarvestItem, ctx: ItemCtx, d: FlowDeps, save: (
     ctx.fixerProvider = d.tirion.providerProfile;
     ctx.fixerModel = r.models?.[0];
     d.log.append("fixer.end", { fileId: ctx.fileId, status: r.status, providerProfile: d.tirion.providerProfile, costUsd: r.costUsd ?? null, costMicros: r.costMicros ?? null, coveredUsd: r.coveredUsd ?? null, coveredMicros: r.coveredMicros ?? null, sessionId: r.sessionId ?? null, models: r.models ?? null, reasoningEffort: r.reasoningEffort ?? null, totalCostUsd: ctx.costUsd, detail: r.detail });
-    if (r.status === "usage_limit") {
+    if (r.status !== "ok" && pastDeadline()) {
+      // A fixer cut off by the deadline is not a verdict on the file: drop its partial edits and rerun next time.
+      await d.git.resetTo(ctx.worktree, "HEAD");
+      deferBefore("the fixer finished");
+    } else if (r.status === "usage_limit") {
       const until = r.resetAt ?? new Date(now().getTime() + (d.defaultWaitMs ?? 5 * 3600_000)).toISOString();
       ctx.waitUntil = until;
       d.log.append("provider_wait", { fileId: ctx.fileId, resetAt: until, reported: r.resetAt !== undefined });
@@ -417,6 +438,10 @@ async function runWorkflow(item: HarvestItem, ctx: ItemCtx, d: FlowDeps, save: (
   });
 
   const verifyStep = step("verify", async () => {
+    if (pastDeadline()) {
+      deferBefore("verification");
+      return;
+    }
     const cmds = detectCmds(ctx.worktree);
     const v = await verify({
       worktree: ctx.worktree,
@@ -429,8 +454,14 @@ async function runWorkflow(item: HarvestItem, ctx: ItemCtx, d: FlowDeps, save: (
       testCmd: cmds.test,
       lintCmd: cmds.lint,
       typecheckCmd: cmds.typecheck,
-      exec: d.exec,
+      // Each command gets only the time left; its whole process group is killed, so a hung test cannot overrun.
+      exec: d.deadlineAt === undefined ? d.exec : (cmd, args, opts) => d.exec(cmd, args, { ...opts, detached: true, timeoutMs: Math.min(opts?.timeoutMs ?? Number.POSITIVE_INFINITY, Math.max(0, (d.deadlineAt as number) - now().getTime()) + VERIFY_GRACE_MS) }),
     });
+    // A check that failed after the deadline may only have been cut off: verify again next run.
+    if (pastDeadline() && !(v.buildOk && v.testsOk && v.lintOk)) {
+      deferBefore("verification finished");
+      return;
+    }
     ctx.verify = v;
     d.log.append("verify.result", { fileId: ctx.fileId, ok: v.ok, reasons: v.reasons, totalBefore: v.totalBefore, totalAfter: v.totalAfter, lintOk: v.lintOk, assertions: v.assertions });
     // Emit changes and the repo's own lint are fixable verdicts, once: the retry shows Tirion the evidence.

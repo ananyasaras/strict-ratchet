@@ -47,6 +47,8 @@ export interface TaskInput {
   file: string;
   diags: StrictDiag[];
   reproduceCommand: string;
+  /** The file already holds the previous attempt's change; `diags` are the errors of the original. */
+  retry?: boolean;
   sonarIssues?: SonarIssue[];
   /** Unified diff of the emitted JS when the previous attempt changed it. */
   emitDiff?: string;
@@ -63,6 +65,7 @@ export function buildTask(t: TaskInput): string {
     `File: \`${t.file}\``,
     "",
     "## Errors (only these appear when `strict` is on)",
+    ...(t.retry ? ["These are the errors of the original file. Your previous change is already in the file: revise it."] : []),
     ...t.diags.map((d) => `- line ${d.line}: TS${d.code} ${d.message}`),
     "",
     "## Check (run this exact command, nothing else)",
@@ -73,10 +76,10 @@ export function buildTask(t: TaskInput): string {
     "",
     "## Constraints",
     `- Banned: ${BANNED.map((b) => `\`${b}\``).join(", ")}.`,
-    "- No runtime change: the transpiled JavaScript must stay identical. Use only type-level edits.",
-    "- Prefer annotations, narrowing checks and default values over `as <T>` assertions.",
-    "- Discouraged: `as <T>` assertions. They are counted in the report, and one that is unnecessary without `strict` fails the repo's own lint (`@typescript-eslint/no-unnecessary-type-assertion`). Use a proper annotation, a default value or a narrowing check instead.",
-    `- Edit only \`${t.file}\`, unless a type must move.`,
+    "- No runtime change: the transpiled JavaScript must stay identical. Every edit must be erased by the compiler: type annotations, type arguments, type declarations and `as <T>`. Adding `??`, `||`, `?.`, default values, `if` guards or early returns changes the JavaScript and is rejected.",
+    "- Prefer annotating the declaration an error comes from over `as <T>`. Assertions are counted, and one that is unnecessary without `strict` fails the repo's own lint (`@typescript-eslint/no-unnecessary-type-assertion`). If a plain `as number` is flagged, assert the containing object to a type whose member is required, e.g. `(point as Required<typeof point>).offset`.",
+    "- Errors must not appear in other files: do not make optional members of exported types required, or otherwise change what callers must pass.",
+    `- Edit only \`${t.file}\`. A change to any other file is rejected.`,
     "- Do not run git commit, git push or any network command.",
     `- Run the check exactly as written: no pipes, no \`grep\`, no \`2>&1\`, no \`;\`/\`&&\` (piped or chained shell commands are refused in this headless run). If the exact check command is denied, stop and report the denial; do not run \`npx tsc --noEmit --strict -p tsconfig.json > ${TSC_OUT}\` and read ${TSC_OUT}, looking only at \`${t.file}\`.`,
     `- Do not edit or commit ${CHECK_SCRIPT} or ${TSC_OUT}.`,
@@ -90,14 +93,14 @@ export function buildTask(t: TaskInput): string {
       "",
       "## Your previous change used a banned pattern",
       ...t.bannedLines.map((l) => `- ${l}`),
-      "Use a type guard, an early return or a default value instead of non-null `!`. For a TS2564 uninitialized property, add an initializer or use `name!: T` or `| undefined`. Never use `any`, `as unknown as`, `@ts-ignore` or `@ts-expect-error`.",
+      "Replace non-null `!` with a type-only edit: a corrected annotation or an assertion to a specific type. For a TS2564 uninitialized property, use `name!: T`. Never use `any`, `as unknown as`, `@ts-ignore` or `@ts-expect-error`.",
     );
   }
   if (t.lintOutput) {
     lines.push(
       "",
       "## The repository's own lint/typecheck failed on your previous change",
-      "The repo lints with `strict` OFF, so avoid assertions that are unnecessary without strict: use a proper annotation, a default value or a narrowing check instead of `as`. Fix these and keep the file strict-clean:",
+      "The repo lints with `strict` OFF, so an assertion that changes nothing without strict is rejected. Replace each flagged one with a type-only edit (see Constraints), not with a default value or a check. Fix these and keep the file strict-clean:",
       "```",
       t.lintOutput.trimEnd(),
       "```",
@@ -385,7 +388,7 @@ export class TirionLauncher {
     return record.pid;
   }
 
-  async run(taskPath: string, worktree: string): Promise<FixerResult> {
+  async run(taskPath: string, worktree: string, timeoutMs = 960_000): Promise<FixerResult> {
     let res: FixerResult | undefined;
     const pidPath = `${taskPath}.pid`;
     // Exit 75 means the provider was unreachable and the same command is safe to rerun.
@@ -394,7 +397,7 @@ export class TirionLauncher {
       try {
         r = await this.exec(this.bin, tirionArgs(taskPath, worktree, this.providerProfile), {
           cwd: worktree,
-          timeoutMs: 960_000,
+          timeoutMs,
           detached: true,
           onSpawn: (pid) => writeFileSync(pidPath, JSON.stringify({ pid, taskPath })),
         });
