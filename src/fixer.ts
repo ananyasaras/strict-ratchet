@@ -122,12 +122,21 @@ export function writeTask(path: string, text: string): void {
   writeFileSync(path, text);
 }
 
-export const FIXER_EFFORT = "medium";
+export const FIXER_BASE_MODEL = "gpt-6-luna";
+export const FIXER_EFFORT = "high";
 export const NESTED_TIRION_MESSAGE = "run this from a normal terminal, not inside a Tirion session";
 
 /** Session markers set by the Tirion host; never launch a nested headless worker from that environment. */
+export const TIRION_SESSION_MARKERS = [
+  "TIRION_SHELL_EXECUTION_LINEAGE",
+  "TIRION_SANDBOX",
+  "TIRION_SANDBOX_FACTS",
+  "TIRION_SANDBOX_LINEAGE",
+  "TIRION_SANDBOX_NETWORK",
+] as const;
+
 export function inTirionSession(env: Record<string, string | undefined>): boolean {
-  return ["TIRION_SHELL_EXECUTION_LINEAGE", "TIRION_SANDBOX", "TIRION_SANDBOX_FACTS", "TIRION_SANDBOX_LINEAGE", "TIRION_SANDBOX_NETWORK"].some((key) => Boolean(env[key]));
+  return TIRION_SESSION_MARKERS.some((key) => Boolean(env[key]));
 }
 
 /** Exact headless launch. No --allow-network; Tirion never pushes. */
@@ -142,6 +151,7 @@ export function tirionArgs(taskPath: string, worktree: string, providerProfile: 
     "--timeout", "900",
     "--no-memory-auto-save",
     "--build-provider-profile", providerProfile,
+    "--build-base-model", FIXER_BASE_MODEL,
     "--reasoning-effort", FIXER_EFFORT,
   ];
 }
@@ -297,7 +307,7 @@ export async function preflightTirion(env: Record<string, string | undefined>, l
     await launcher.preflight();
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
-    throw new Error(`Tirion preflight failed: ${detail}; ${NESTED_TIRION_MESSAGE}`, { cause: error });
+    throw new Error(`Tirion preflight failed: ${detail}`, { cause: error });
   }
 }
 

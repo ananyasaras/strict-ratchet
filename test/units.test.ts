@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { realExec, type Exec } from "../src/exec.js";
-import { BANNED, buildTask, parseCost, CHECK_CMD, CHECK_SCRIPT, inTirionSession, installCheck, parseTirionResult, preflightTirion, tirionArgs, TirionLauncher, writeTask } from "../src/fixer.js";
+import { BANNED, buildTask, parseCost, CHECK_CMD, CHECK_SCRIPT, inTirionSession, installCheck, NESTED_TIRION_MESSAGE, parseTirionResult, preflightTirion, tirionArgs, TirionLauncher, TIRION_SESSION_MARKERS, writeTask } from "../src/fixer.js";
 import { detectLint } from "../src/item/flow.js";
 import { GhError, GhOps } from "../src/gh.js";
 import { GitError, GitOps } from "../src/git.js";
@@ -177,7 +177,7 @@ describe("fixer", () => {
   });
   it("launches headless with the exact flags and never allows network", async () => {
     const args = tirionArgs("/t/task.md", "/w", "chatgpt");
-    expect(args).toEqual(["-p", "@/t/task.md", "--cd", "/w", "--access", "workspace", "--prompt-permission-mode", "fail-on-ask", "--format", "result-json", "--timeout", "900", "--no-memory-auto-save", "--build-provider-profile", "chatgpt", "--reasoning-effort", "medium"]);
+    expect(args).toEqual(["-p", "@/t/task.md", "--cd", "/w", "--access", "workspace", "--prompt-permission-mode", "fail-on-ask", "--format", "result-json", "--timeout", "900", "--no-memory-auto-save", "--build-provider-profile", "chatgpt", "--build-base-model", "gpt-6-luna", "--reasoning-effort", "high"]);
     expect(args.join(" ")).not.toContain("allow-network");
     let seen: { cmd: string; args: string[]; cwd: string | undefined } | undefined;
     const exec: Exec = async (cmd, a, o) => {
@@ -231,8 +231,21 @@ describe("fixer task and retry", () => {
     };
     const launcher = new TirionLauncher(exec, "chatgpt", "tirion");
     await launcher.preflight();
-    expect(calls[0]?.args).toContain("--build-provider-profile");
-    expect(calls[0]?.args).toContain("chatgpt");
+    const preflightArgs = calls[0]?.args ?? [];
+    expect(preflightArgs).toEqual([
+      "-p", expect.stringMatching(/^@.*preflight\.md$/),
+      "--cd", expect.stringContaining("ratchet-preflight-"),
+      "--access", "workspace",
+      "--prompt-permission-mode", "fail-on-ask",
+      "--format", "result-json",
+      "--timeout", "900",
+      "--no-memory-auto-save",
+      "--build-provider-profile", "chatgpt",
+      "--build-base-model", "gpt-6-luna",
+      "--reasoning-effort", "high",
+    ]);
+    expect(calls[0]?.cwd).toBe(preflightArgs[3]);
+    expect(preflightArgs).not.toContain("claude-sonnet-5-5");
     expect(() => new TirionLauncher(exec, "", "tirion")).toThrow(/Provider profile is required/);
   });
   it("writes a worker PID before execution and removes it after the child returns", async () => {
@@ -280,12 +293,13 @@ describe("fixer task and retry", () => {
     expect(await run("clean.ts")).not.toBe(0);
     expect(git(dir, "status", "--porcelain")).not.toContain("ratchet");
   });
-  it("detects Tirion host environment markers and wraps real preflight failures", async () => {
-    expect(inTirionSession({ TIRION_SHELL_EXECUTION_LINEAGE: "session" })).toBe(true);
+  it("preserves the nested-session guard and does not mislabel ordinary preflight failures", async () => {
+    for (const marker of TIRION_SESSION_MARKERS) expect(inTirionSession({ [marker]: "1" })).toBe(true);
     expect(inTirionSession({ TIRION_BIN: "tirion" })).toBe(false);
     const bad = new TirionLauncher(async () => ({ code: 1, stdout: "", stderr: "Read-only file system: ~/.tirion" }), "chatgpt", "tirion");
-    await expect(preflightTirion({}, bad)).rejects.toThrow(/Read-only file system.*run this from a normal terminal, not inside a Tirion session/);
-    await expect(preflightTirion({ TIRION_SANDBOX: "1" }, bad)).rejects.toThrow(/detected an active Tirion session/);
+    await expect(preflightTirion({}, bad)).rejects.toThrow(/Tirion preflight failed: exit 1[\s\S]*Read-only file system/);
+    await expect(preflightTirion({}, bad)).rejects.not.toThrow(NESTED_TIRION_MESSAGE);
+    await expect(preflightTirion({ TIRION_SANDBOX: "1" }, bad)).rejects.toThrow(new RegExp(`detected an active Tirion session; ${NESTED_TIRION_MESSAGE}`));
   });
   it("reruns on exit 75 and stops once it succeeds", async () => {
     let n = 0;

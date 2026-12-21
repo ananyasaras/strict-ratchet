@@ -52,12 +52,14 @@ describe("cli", () => {
     expect(r.lines).toEqual(["init-fork: PR https://x/pull/1"]);
     expect(seen[0]).toMatchObject({ owner: "me", sonarOrg: "org", sonarProjectKey: "key" });
   });
-  it("preflights run before invoking work and refuses on preflight failure", async () => {
+  it("passes the configured provider to preflight before invoking work", async () => {
     let runCalled = false;
-    const bad: CliDeps = { ...deps(), env: { TIRION_SHELL_EXECUTION_LINEAGE: "active", TIRION_BUILD_PROVIDER_PROFILE: "chatgpt" }, preflight: async () => { throw new Error("detected an active Tirion session; run this from a normal terminal, not inside a Tirion session"); }, run: async () => { runCalled = true; return report("merged"); } };
+    let preflightProfile = "";
+    const bad: CliDeps = { ...deps(), env: { TIRION_SHELL_EXECUTION_LINEAGE: "active", TIRION_BUILD_PROVIDER_PROFILE: "chatgpt" }, preflight: async (profile) => { preflightProfile = profile; throw new Error("detected an active Tirion session; run this from a normal terminal, not inside a Tirion session"); }, run: async () => { runCalled = true; return report("merged"); } };
     const result = await call(["run", "--repo", "me/fork"], bad);
     expect(result.code).toBe(1);
     expect(result.lines.some((line) => line.includes("run this from a normal terminal, not inside a Tirion session"))).toBe(true);
+    expect(preflightProfile).toBe("chatgpt");
     expect(runCalled).toBe(false);
   });
   it("refuses a run without an explicit provider profile before preflight", async () => {
