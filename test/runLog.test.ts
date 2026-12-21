@@ -39,4 +39,27 @@ describe("RunLog", () => {
   it("builds a filesystem-safe default path", () => {
     expect(defaultLogPath(new Date("2026-01-02T03:04:05.678Z"))).toBe("runs/2026-01-02T03-04-05-678Z.jsonl");
   });
+
+  it("writes one sentence per event beside the JSONL, with heartbeats once per ten minutes", () => {
+    const p = join(mkdtempSync(join(tmpdir(), "log-")), "r.jsonl");
+    let t = Date.parse("2026-01-01T00:00:00Z");
+    const log = new RunLog(p, () => new Date(t));
+    log.append("fixer.start", { fileId: "abc", attempt: 0, errors: 3 });
+    for (let i = 0; i < 12; i += 1) {
+      t += 60_000;
+      log.append("night.heartbeat", { left_ms: 3_600_000 });
+    }
+    log.append("something.new", { detail: "x" });
+    const lines = readFileSync(p.replace(/\.jsonl$/, ".log"), "utf8").trim().split("\n");
+    expect(lines[0]).toMatch(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d {2}Fixer started on abc \(attempt 0, 3 errors\)\.$/);
+    expect(lines.filter((l) => l.includes("Still running"))).toHaveLength(2);
+    expect(lines.at(-1)).toMatch(/something\.new: detail x\.$/);
+    expect(readFileSync(p, "utf8").trim().split("\n")).toHaveLength(14);
+  });
+
+  it("writes no text twin for a log that is not .jsonl", () => {
+    const log = new RunLog(join(mkdtempSync(join(tmpdir(), "log-")), "l"));
+    log.append("a");
+    expect(log.textPath).toBeUndefined();
+  });
 });
