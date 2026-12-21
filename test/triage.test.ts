@@ -55,7 +55,16 @@ describe("OmegaClassifier", () => {
       globalThis.fetch = real;
     }
     expect(seen[0]?.url).toBe("http://h:1/v1/chat/completions");
-    expect((JSON.parse(seen[0]?.body ?? "{}") as { model: string }).model).toBe(OLLAMA_MODEL);
+    const body = JSON.parse(seen[0]?.body ?? "{}") as { model: string; messages: { content: unknown }[] };
+    expect(body.model).toBe(OLLAMA_MODEL);
+    const sent = JSON.stringify(body.messages);
+    expect(sent).toContain("/no_think");
+    expect(sent).toContain("only for a concrete risk");
+  });
+  it("keeps the model's raw answer for the decision log", async () => {
+    const c = new OmegaClassifier(async () => "<think></think>Park, it is generated");
+    expect(await c.classify("p")).toBe("park");
+    expect(c.lastRaw?.()).toBe("<think></think>Park, it is generated");
   });
 });
 

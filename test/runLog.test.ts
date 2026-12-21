@@ -2,7 +2,8 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { defaultLogPath, RunLog } from "../src/log/runLog.js";
+import { writeFileSync } from "node:fs";
+import { defaultLogPath, renderMissingLogs, RunLog } from "../src/log/runLog.js";
 
 describe("RunLog", () => {
   it("appends timestamped JSONL lines and never rewrites earlier ones", () => {
@@ -61,5 +62,19 @@ describe("RunLog", () => {
     const log = new RunLog(join(mkdtempSync(join(tmpdir(), "log-")), "l"));
     log.append("a");
     expect(log.textPath).toBeUndefined();
+  });
+
+  it("renders a .log for every .jsonl that lacks one, and never touches a .jsonl or an existing .log", () => {
+    const dir = mkdtempSync(join(tmpdir(), "render-"));
+    const a = JSON.stringify({ event: "night.end", cycles: 2, ts: "2026-01-01T00:00:00.000Z" }) + "\nnot json\n";
+    writeFileSync(join(dir, "a.jsonl"), a);
+    writeFileSync(join(dir, "b.jsonl"), a);
+    writeFileSync(join(dir, "b.log"), "mine\n");
+    expect(renderMissingLogs(dir)).toEqual([join(dir, "a.log")]);
+    expect(readFileSync(join(dir, "a.log"), "utf8")).toMatch(/Night shift ended after 2 cycles\.\n$/);
+    expect(readFileSync(join(dir, "a.jsonl"), "utf8")).toBe(a);
+    expect(readFileSync(join(dir, "b.log"), "utf8")).toBe("mine\n");
+    expect(renderMissingLogs(dir)).toEqual([]);
+    expect(renderMissingLogs(join(dir, "none"))).toEqual([]);
   });
 });

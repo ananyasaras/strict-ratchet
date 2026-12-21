@@ -45,7 +45,8 @@ export async function runTriagePipeline(results: HarvestResult[], deps: Pipeline
     if (rules.verdict === "risky") return { outcome: "pr_for_human", reasons: rules.reasons };
     if (rules.verdict === "fix") return { outcome: "fix", reasons: rules.reasons };
     const answer = await classifier.classify(`File ${item.file} has ${item.strictErrors} strict-only TypeScript errors. Fix automatically or park?`);
-    return { outcome: answer === "fix" ? "fix" : "skip", reasons: [`model: ${answer}`] };
+    const raw = classifier.lastRaw?.();
+    return { outcome: answer === "fix" ? "fix" : "skip", reasons: [`model: ${answer}`, ...(raw === undefined ? [] : [`raw: ${raw.slice(0, 300)}`])] };
   };
   const handoff = createHandoffRunner(decide, log);
 

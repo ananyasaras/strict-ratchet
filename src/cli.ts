@@ -7,16 +7,16 @@ import { parseRepos, ReposError } from "./repos.js";
 import { reportNow } from "./report.js";
 import { GhOps } from "./gh.js";
 import { plugWorker, runPlugTest } from "./plugtest.js";
-import { initFork, recordBaseline, requeueItem, requeueMatching, requeueUntried, runFork, UsageError, type CommonOpts, type InitForkResult, type RunOpts, type RunReport } from "./commands.js";
+import { initFork, recordBaseline, requeueItem, requeueMatching, requeueFixerFailed, requeueUntried, runFork, UsageError, type CommonOpts, type InitForkResult, type RunOpts, type RunReport } from "./commands.js";
 import { join, resolve } from "node:path";
 import { harvestRepo } from "./harvest/harvest.js";
 import { PathError, resolveConfigFile, resolveStateDirIn } from "./safePath.js";
 import { parseEnv, PROJECT_ROOT, resolveStateDir } from "./config.js";
 import { realExec } from "./exec.js";
-import { RunLog, defaultLogPath } from "./log/runLog.js";
+import { RunLog, defaultLogPath, renderMissingLogs } from "./log/runLog.js";
 import { preflightTirion, TirionLauncher } from "./fixer.js";
 
-export const COMMANDS = ["init-fork", "harvest", "run", "requeue", "night", "plug-test", "report", "scan"] as const;
+export const COMMANDS = ["init-fork", "harvest", "run", "requeue", "night", "plug-test", "report", "scan", "render-logs"] as const;
 export type Command = (typeof COMMANDS)[number];
 
 function isCommand(value: string | undefined): value is Command {
@@ -31,6 +31,8 @@ export interface CliDeps {
   report?(stateDir: string, runsDir: string, since: Date | undefined): { md: string; html: string };
   requeue?(fileId: string, stateDir: string): Promise<{ file: string; removedWorktree: boolean }>;
   scan?(path: string): string[];
+  requeueFixerFailed?(stateDir: string): Promise<string[]>;
+  renderLogs?(runsDir: string): string[];
   requeueUntried?(stateDir: string, logDirs: string[]): Promise<string[]>;
   requeueMatching?(match: string, since: Date, stateDir: string, logDirs: string[]): Promise<string[]>;
   preflight?(providerProfile: string, env: Record<string, string | undefined>): Promise<void>;
@@ -68,6 +70,8 @@ function defaultDeps(): CliDeps {
     report: (stateDir, runsDir, since) => reportNow(stateDir, runsDir, since, new Date()),
     requeue: (id, stateDir) => requeueItem({ fileId: id, stateDir }, realExec, new RunLog(defaultLogPath(new Date(), `${stateDir}/logs`))),
     scan: scanRepo,
+    requeueFixerFailed: (stateDir) => requeueFixerFailed({ stateDir }, realExec, new RunLog(defaultLogPath(new Date(), `${stateDir}/logs`))),
+    renderLogs: renderMissingLogs,
     requeueUntried: (stateDir, logDirs) => requeueUntried({ stateDir, logDirs }, realExec, new RunLog(defaultLogPath(new Date(), `${stateDir}/logs`))),
     requeueMatching: (match, since, stateDir, logDirs) => requeueMatching({ match, since, stateDir, logDirs }, realExec, new RunLog(defaultLogPath(new Date(), `${stateDir}/logs`))),
   };
@@ -170,6 +174,12 @@ export async function main(argv: string[], out: (line: string) => void = console
       for (const l of (deps.scan ?? scanRepo)(positionals[0])) out(l);
       return 0;
     }
+    if (cmd === "render-logs") {
+      const written = (deps.renderLogs ?? renderMissingLogs)(join(PROJECT_ROOT, "runs"));
+      out(`render-logs: wrote ${written.length} readable log${written.length === 1 ? "" : "s"}`);
+      for (const w of written) out(w);
+      return 0;
+    }
     if (cmd === "report") {
       const { values } = parseArgs({ args: rest, options: { "state-dir": { type: "string" }, since: { type: "string" } } });
       const since = values.since ? new Date(values.since) : undefined;
@@ -180,8 +190,14 @@ export async function main(argv: string[], out: (line: string) => void = console
       return 0;
     }
     if (cmd === "requeue") {
-      const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { "state-dir": { type: "string" }, match: { type: "string" }, since: { type: "string" }, untried: { type: "boolean" } } });
+      const { values, positionals } = parseArgs({ args: rest, allowPositionals: true, options: { "state-dir": { type: "string" }, match: { type: "string" }, since: { type: "string" }, untried: { type: "boolean" }, "fixer-failed": { type: "boolean" } } });
       const stateDir = resolveStateDir(values["state-dir"]);
+      if (values["fixer-failed"]) {
+        if (values.match !== undefined || values.since !== undefined || values.untried || positionals.length > 0) throw new UsageError("usage: ratchet requeue --fixer-failed [--state-dir <path>]");
+        const files = await (deps.requeueFixerFailed ?? (async () => []))(stateDir);
+        out(`requeue: ${files.length} fixer-failed item${files.length === 1 ? "" : "s"} queued${files.length > 0 ? `: ${files.join(", ")}` : ""}`);
+        return 0;
+      }
       if (values.untried) {
         if (values.match !== undefined || values.since !== undefined || positionals.length > 0) throw new UsageError("usage: ratchet requeue --untried [--state-dir <path>]");
         const files = await (deps.requeueUntried ?? (async () => []))(stateDir, [join(stateDir, "logs"), join(PROJECT_ROOT, "runs")]);

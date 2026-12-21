@@ -1,0 +1,73 @@
+2026-12-21 10:44:17  Skipped ananyasaras/express-openapi-validator: SonarQube project key for the fork is not set (--sonar-project or SONAR_FORK_PROJECT_KEY).
+2026-12-21 10:44:17  Night shift started for 0.25 hours, until 2026-12-21T10:59:17.277Z, on ananyasaras/obsidian-linter.
+2026-12-21 10:44:28  ananyasaras/obsidian-linter starts with 491 strict-only errors.
+2026-12-21 10:44:28  Started working on ananyasaras/obsidian-linter.
+2026-12-21 10:44:37  Found 42 files with strict-only errors in ananyasaras/obsidian-linter.
+2026-12-21 10:44:37  harvest.enqueued: fileId f09335f87c5c, repo ananyasaras/obsidian-linter, file src/rules/blockquotify-on-paste.ts, strictErrors 1, deduped true.
+2026-12-21 10:44:37  harvest.enqueued: fileId 9e1a6e2f90e7, repo ananyasaras/obsidian-linter, file src/rules/file-name-heading.ts, strictErrors 1, deduped true.
+2026-12-21 10:44:37  harvest.enqueued: fileId e699f665840c, repo ananyasaras/obsidian-linter, file src/cm6/rule-alias-suggester.ts, strictErrors 1, deduped true.
+2026-12-21 10:44:37  harvest.enqueued: fileId 8fa56c8fe14b, repo ananyasaras/obsidian-linter, file src/linter-error.ts, strictErrors 1, deduped true.
+2026-12-21 10:44:37  harvest.enqueued: fileId bc5084cafad5, repo ananyasaras/obsidian-linter, file src/rules/insert-yaml-attributes.ts, strictErrors 1, deduped true.
+2026-12-21 10:44:37  harvest.enqueued: fileId e79af6df7cba, repo ananyasaras/obsidian-linter, file src/rules.ts, strictErrors 2, deduped true.
+2026-12-21 10:44:37  harvest.enqueued: fileId 6776873620ad, repo ananyasaras/obsidian-linter, file src/rules/default-language-for-code-fences.ts, strictErrors 2, deduped true.
+2026-12-21 10:44:37  harvest.enqueued: fileId 60a644a946fc, repo ananyasaras/obsidian-linter, file src/rules/escape-yaml-special-characters.ts, strictErrors 3, deduped true.
+2026-12-21 10:44:37  harvest.enqueued: fileId e0f85d69e94b, repo ananyasaras/obsidian-linter, file src/rules/force-yaml-escape.ts, strictErrors 3, deduped true.
+2026-12-21 10:44:37  harvest.enqueued: fileId 6d785cd3665a, repo ananyasaras/obsidian-linter, file src/ui/linter-components/auto-correct-files-picker-option.ts, strictErrors 3, deduped true.
+2026-12-21 10:44:37  harvest.enqueued: fileId 0528b2c58f18, repo ananyasaras/obsidian-linter, file src/option.ts, strictErrors 4, deduped true.
+2026-12-21 10:44:37  harvest.enqueued: fileId 2950a6f178df, repo ananyasaras/obsidian-linter, file src/rules/ordered-list-style.ts, strictErrors 4, deduped true.
+2026-12-21 10:44:37  harvest.enqueued: fileId 9ec84d4e4c0c, repo ananyasaras/obsidian-linter, file src/rules/quote-style.ts, strictErrors 4, deduped true.
+2026-12-21 10:44:37  harvest.enqueued: fileId f321c4d22e9a, repo ananyasaras/obsidian-linter, file src/rules/yaml-title.ts, strictErrors 4, deduped true.
+2026-12-21 10:44:37  harvest.enqueued: fileId 15aff20016a7, repo ananyasaras/obsidian-linter, file src/rules-runner/file-lint-manager.ts, strictErrors 5, deduped true.
+2026-12-21 10:44:37  harvest.enqueued: fileId 1189df46da7f, repo ananyasaras/obsidian-linter, file src/rules/no-bare-urls.ts, strictErrors 5, deduped true.
+2026-12-21 10:44:37  harvest.enqueued: fileId 95e68253d19e, repo ananyasaras/obsidian-linter, file src/utils/protected-ranges.ts, strictErrors 5, deduped true.
+2026-12-21 10:44:37  harvest.enqueued: fileId 1909fbb0ec41, repo ananyasaras/obsidian-linter, file src/rules/auto-correct-common-misspellings.ts, strictErrors 8, deduped true.
+2026-12-21 10:44:37  harvest.enqueued: fileId ff66b64a03f3, repo ananyasaras/obsidian-linter, file src/rules/remove-multiple-spaces.ts, strictErrors 8, deduped true.
+2026-12-21 10:44:37  harvest.enqueued: fileId 12791e959d87, repo ananyasaras/obsidian-linter, file src/rules/remove-space-before-or-after-characters.ts, strictErrors 9, deduped true.
+2026-12-21 10:44:37  harvest.enqueued: fileId 6c7d4402870c, repo ananyasaras/obsidian-linter, file src/rules/capitalize-headings.ts, strictErrors 10, deduped true.
+2026-12-21 10:44:37  harvest.enqueued: fileId 2e6dca46750c, repo ananyasaras/obsidian-linter, file src/rules/move-tags-to-yaml.ts, strictErrors 10, deduped true.
+2026-12-21 10:44:37  harvest.enqueued: fileId 001c32bf8994, repo ananyasaras/obsidian-linter, file src/rules/rule-builder.ts, strictErrors 10, deduped true.
+2026-12-21 10:44:37  harvest.enqueued: fileId c997b6f61194, repo ananyasaras/obsidian-linter, file src/rules/dedupe-yaml-array-values.ts, strictErrors 15, deduped true.
+2026-12-21 10:44:37  harvest.enqueued: fileId 99f8f1d00b40, repo ananyasaras/obsidian-linter, file src/rules/move-inline-fields-to-yaml.ts, strictErrors 15, deduped true.
+2026-12-21 10:44:37  harvest.enqueued: fileId 2b69a2b02c65, repo ananyasaras/obsidian-linter, file src/rules/sort-yaml-array-values.ts, strictErrors 15, deduped true.
+2026-12-21 10:44:37  harvest.enqueued: fileId 720b8f6a7b79, repo ananyasaras/obsidian-linter, file src/rules/trailing-spaces.ts, strictErrors 15, deduped true.
+2026-12-21 10:44:37  harvest.enqueued: fileId fc28cf5372d5, repo ananyasaras/obsidian-linter, file src/rules/remove-space-around-characters.ts, strictErrors 16, deduped true.
+2026-12-21 10:44:37  harvest.enqueued: fileId 278ae851b966, repo ananyasaras/obsidian-linter, file src/rules/yaml-title-alias.ts, strictErrors 18, deduped true.
+2026-12-21 10:44:37  harvest.enqueued: fileId ec13f83a1cb0, repo ananyasaras/obsidian-linter, file src/rules/format-yaml-arrays.ts, strictErrors 19, deduped true.
+2026-12-21 10:44:37  harvest.enqueued: fileId 7258134a6637, repo ananyasaras/obsidian-linter, file src/rules/yaml-timestamp.ts, strictErrors 20, deduped true.
+2026-12-21 10:44:37  harvest.enqueued: fileId ae15384e02c3, repo ananyasaras/obsidian-linter, file src/rules/yaml-key-sort.ts, strictErrors 22, deduped true.
+2026-12-21 10:44:37  harvest.enqueued: fileId 5a22e90eb149, repo ananyasaras/obsidian-linter, file src/main.ts, strictErrors 63, deduped true.
+2026-12-21 10:44:37  harvest.enqueued: fileId 7405d5469ddf, repo ananyasaras/obsidian-linter, file src/utils/mdast.ts, strictErrors 140, deduped true.
+2026-12-21 10:44:37  harvest.enqueued: fileId 7ed2f67c6c8b, repo ananyasaras/obsidian-linter, file __integration__/disable-rules.test.ts, strictErrors 1, deduped true.
+2026-12-21 10:44:37  harvest.enqueued: fileId 18ef16a2af26, repo ananyasaras/obsidian-linter, file __integration__/ignore.test.ts, strictErrors 1, deduped true.
+2026-12-21 10:44:37  harvest.enqueued: fileId 551070744617, repo ananyasaras/obsidian-linter, file __tests__/move-default-array-style-to-common-styles.test.ts, strictErrors 1, deduped true.
+2026-12-21 10:44:37  harvest.enqueued: fileId ee3d5ffbc59b, repo ananyasaras/obsidian-linter, file __integration__/yaml-rule.test.ts, strictErrors 3, deduped true.
+2026-12-21 10:44:37  harvest.enqueued: fileId 6a7194052b87, repo ananyasaras/obsidian-linter, file __tests__/yaml-string-to-array.test.ts, strictErrors 3, deduped true.
+2026-12-21 10:44:37  harvest.enqueued: fileId 76dfc6e7a772, repo ananyasaras/obsidian-linter, file __tests__/cache-budgets.test.ts, strictErrors 4, deduped true.
+2026-12-21 10:44:37  harvest.enqueued: fileId 92a132aff4d8, repo ananyasaras/obsidian-linter, file __tests__/rules-runner.test.ts, strictErrors 5, deduped true.
+2026-12-21 10:44:37  harvest.enqueued: fileId 689af59e215f, repo ananyasaras/obsidian-linter, file __integration__/main.test.ts, strictErrors 11, deduped true.
+2026-12-21 10:44:38  Took back work left by a dead run: 15aff20016a7.
+2026-12-21 10:44:44  Checked pull request 9: CI pending, gate NONE.
+2026-12-21 10:44:45  Checked pull request 16: CI pending, gate NONE.
+2026-12-21 10:44:46  Checked pull request 17: CI red, gate NONE.
+2026-12-21 10:44:49  workflow.resume: fileId 15aff20016a7, checkpoint workflow_checkpoint_b0d19fa6-af29-4bd8-a3c7-e761fa4628c5.
+2026-12-21 10:44:49  step.start: fileId 15aff20016a7, step fix, attempt 0.
+2026-12-21 10:44:49  fix.skip: fileId 15aff20016a7, attempt 0, reason patch commit already on the branch, sha 0b2ddc0aea995f88b3e93568ee88c370057ae2af.
+2026-12-21 10:44:49  step.start: fileId 15aff20016a7, step verify, attempt 0.
+2026-12-21 10:45:17  Still running, 14 minutes left.
+2026-12-21 10:45:43  Verification of 15aff20016a7 passed.
+2026-12-21 10:45:43  15aff20016a7 moved from fixing to patched.
+2026-12-21 10:45:43  step.start: fileId 15aff20016a7, step publish, attempt 0.
+2026-12-21 10:45:43  baseline.tightened: fileId 15aff20016a7, from 502, to 497.
+2026-12-21 10:45:43  15aff20016a7 moved from patched to pushed.
+2026-12-21 10:45:46  Pushed branch ratchet/15aff20016a7.
+2026-12-21 10:45:46  15aff20016a7 moved from pushed to pr_open.
+2026-12-21 10:45:50  Pull request 19 is ready: https://github.com/ananyasaras/obsidian-linter/pull/19.
+2026-12-21 10:45:50  15aff20016a7 moved from pr_open to gate_pending.
+2026-12-21 10:45:50  step.start: fileId 15aff20016a7, step gate, attempt 0.
+2026-12-21 10:50:57  SonarQube gate for pull request 19 is NONE.
+2026-12-21 10:50:57  item 15aff20016a7 stopped as wait: Sonar gate pending; retry after 2026-12-21T10:51:17.852Z
+2026-12-21 10:50:58  night.waiting_for_reset: repo ananyasaras/obsidian-linter, until 2026-12-21T10:51:17.852Z, items 1.
+2026-12-21 10:50:58  ananyasaras/obsidian-linter is waiting_for_reset after cycle 1.
+2026-12-21 10:55:17  Still running, 4 minutes left.
+2026-12-21 10:59:17  Night shift ended after 1 cycles.
+2026-12-21 10:59:17  Morning report written to /home/ananya/strict-ratchet/runs/report-2026-12-21T10-59-17-377Z.md.

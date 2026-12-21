@@ -6,7 +6,7 @@ import { PROJECT_ROOT, resolveStateDir } from "../src/config.js";
 import { createOmega } from "@future-agi/omega-core";
 import { describe, expect, it } from "vitest";
 import { reconcileFork } from "../src/item/flow.js";
-import { initFork, requeueItem, requeueMatching, requeueUntried, RATCHET_SCRIPT, render, requireSonarKey, runFork, UsageError, type RunOpts } from "../src/commands.js";
+import { initFork, requeueItem, requeueMatching, requeueFixerFailed, requeueUntried, RATCHET_SCRIPT, render, requireSonarKey, runFork, UsageError, type RunOpts } from "../src/commands.js";
 import { TirionLauncher } from "../src/fixer.js";
 import { GhOps } from "../src/gh.js";
 import { GitOps } from "../src/git.js";
@@ -570,6 +570,24 @@ describe("commands", () => {
     writeFileSync(join(work, "a.ts"), SRC);
     git(work, "commit", "-q", "-am", "regression");
     expect(run).toThrow();
+  });
+
+  it("requeues only parked files whose reason is a plain fixer failure", async () => {
+    const stateDir = mkdtempSync(join(tmpdir(), "ff-"));
+    mkdirSync(join(stateDir, "items"), { recursive: true });
+    const ledger = new Ledger(join(stateDir, "ledger.sqlite"));
+    const reasons: Record<string, string> = { "fail.ts": "fixer failed: exit 1", "lint.ts": "verify failed: lint failed", "emit.ts": "verify failed: transpiled JS differs", "left.ts": "verify failed: file still has strict errors" };
+    for (const [f, reason] of Object.entries(reasons)) {
+      const e = ledger.enqueue("me/fork", f);
+      ledger.transition(e.id, "parked");
+      writeFileSync(join(stateDir, "items", `${fileId("me/fork", f)}.json`), JSON.stringify({ repo: "me/fork", file: f, branch: "b", stop: { kind: "parked", reason } }));
+    }
+    ledger.close();
+    const files = await requeueFixerFailed({ stateDir }, async () => ok(), new RunLog(join(stateDir, "out.jsonl")));
+    expect(files).toEqual(["fail.ts"]);
+    const after = new Ledger(join(stateDir, "ledger.sqlite"));
+    expect(after.list("queued").map((e) => e.file)).toEqual(["fail.ts"]);
+    after.close();
   });
 
   it("requeues only parked files the fixer never started on", async () => {

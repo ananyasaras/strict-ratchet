@@ -1,0 +1,384 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Morning report · strict-ratchet</title>
+<style>
+@font-face{font-family:Mona;src:url(data:font/woff2;base64,%%SANS%%) format("woff2");font-weight:200 900;font-stretch:75% 125%}
+@font-face{font-family:Geist;src:url(data:font/woff2;base64,%%MONO%%) format("woff2");font-weight:100 900}
+:root{--bg:#fff;--surface:#f6f7f9;--raise:#fff;--ink:#0b1118;--soft:#5d6773;--faint:#8b939d;--line:#e4e7eb;--line2:#d3d8de;
+--merged:#00925a;--merged-bg:#e6f5ee;--you:#2456e6;--you-bg:#eaf0fe;--parked:#b46a00;--parked-fill:#f2a90f;--parked-bg:#fdf3e1;--red:#e23d28;--red-bg:#fdeeec;--check:#7a4fd0;
+--add-bg:#e4f5ec;--add:#0b6b43;--del-bg:#fdeeec;--del:#9e2316;--shadow:0 1px 2px rgba(11,17,24,.06),0 12px 32px -16px rgba(11,17,24,.22);color-scheme:light dark}
+@media(prefers-color-scheme:dark){:root{--bg:#0b0f14;--surface:#12171e;--raise:#151b23;--ink:#eef1f4;--soft:#a2abb6;--faint:#7c8591;--line:#222a34;--line2:#2e3742;
+--merged:#2fc48d;--merged-bg:#0f2a20;--you:#7aa2ff;--you-bg:#152139;--parked:#f2b544;--parked-fill:#f2a90f;--parked-bg:#2a2112;--red:#ff7a66;--red-bg:#2c1614;--check:#a98bf0;
+--add-bg:#10291e;--add:#8be3b8;--del-bg:#2e1715;--del:#ffb3a8;--shadow:0 1px 2px rgba(0,0,0,.4),0 16px 40px -18px rgba(0,0,0,.7)}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:450 16px/1.55 Mona,system-ui,sans-serif;font-stretch:104%;-webkit-font-smoothing:antialiased}
+.mono{font-family:Geist,ui-monospace,monospace;letter-spacing:-.01em}
+.wrap{max-width:1200px;margin:0 auto;padding:0 32px}
+a{color:inherit;text-decoration-color:var(--line2);text-underline-offset:3px}
+a:hover{text-decoration-color:currentColor}
+button{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--you);outline-offset:2px;border-radius:6px}
+.num{font-variant-numeric:tabular-nums}
+
+/* top */
+.top{display:flex;align-items:center;gap:12px;height:72px;border-bottom:1px solid var(--line)}
+.logo{display:flex;align-items:center;gap:10px;font-weight:700;letter-spacing:-.02em;font-size:18px;text-decoration:none}
+.logo svg{width:26px;height:26px}
+.pill{font-size:13px;font-weight:600;padding:3px 10px;border-radius:99px;background:var(--surface);border:1px solid var(--line);color:var(--soft)}
+.top nav{margin-left:auto;display:flex;gap:6px;flex-wrap:wrap}
+.top nav a{font-size:14px;font-weight:550;padding:6px 10px;border-radius:8px;text-decoration:none;color:var(--soft)}
+.top nav a:hover{background:var(--surface);color:var(--ink)}
+
+/* hero */
+.hero{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:56px;padding:64px 0 56px;align-items:end}
+.kicker{margin:0 0 14px;font-size:17px;font-weight:600;color:var(--soft)}
+h1{margin:0;font-size:clamp(44px,6.2vw,80px);line-height:1;letter-spacing:-.042em;font-weight:740;text-wrap:balance}
+.lead{margin:22px 0 0;font-size:19px;line-height:1.5;color:var(--soft);max-width:40ch;text-wrap:pretty}
+.lead b{color:var(--ink);font-weight:650}
+.score{display:grid;grid-template-columns:1fr 1fr;gap:1px;background:var(--line);border:1px solid var(--line);border-radius:16px;overflow:hidden}
+.score a{background:var(--raise);padding:20px 22px 18px;text-decoration:none;display:block;transition:background .15s}
+.score a:hover{background:var(--surface)}
+.score .k{display:flex;align-items:center;gap:8px;font-size:14px;font-weight:600;color:var(--soft)}
+.dot{width:9px;height:9px;border-radius:50%;flex:none;background:var(--c)}
+.score .v{font-size:52px;font-weight:720;letter-spacing:-.04em;line-height:1.1;margin-top:6px}
+.score .s{font-size:13px;color:var(--faint);font-weight:500}
+.note{grid-column:1/-1;margin:-20px 0 0;font-size:15px;color:var(--soft);display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.note .beat{width:8px;height:8px;border-radius:50%;background:var(--merged);box-shadow:0 0 0 4px var(--merged-bg)}
+
+/* sections */
+section.blk{padding:56px 0;border-top:1px solid var(--line)}
+.sh{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap;margin-bottom:8px}
+h2{margin:0;font-size:32px;letter-spacing:-.03em;font-weight:700}
+.count{font-size:15px;font-weight:600;color:var(--soft)}
+.sub{margin:0 0 28px;color:var(--soft);font-size:16px;max-width:70ch}
+
+/* ratchet */
+.charts{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:24px}
+.chart{border:1px solid var(--line);border-radius:16px;padding:22px 22px 14px;background:var(--raise)}
+.chart h3{margin:0;font-size:16px;font-weight:650}
+.chart .big{font-size:36px;font-weight:720;letter-spacing:-.035em;margin:4px 0 2px}
+.chart .big span{color:var(--merged)}
+.chart .meta{font-size:14px;color:var(--soft)}
+.chart svg{display:block;width:100%;height:auto;margin-top:14px}
+.chart text{font:500 11px Geist,monospace;fill:var(--faint)}
+
+/* needs you */
+.rows{border:1px solid var(--line);border-radius:16px;overflow:hidden;background:var(--raise)}
+.row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:16px 28px;align-items:center;padding:18px 22px;border-top:1px solid var(--line)}
+.row:first-child{border-top:0}
+.row .f{font-weight:650;font-size:16px;overflow-wrap:anywhere}
+.row .f small{font-weight:500;color:var(--faint);font-size:14px;margin-left:6px}
+.row .w{color:var(--soft);font-size:15px;margin-top:3px}
+.row .w b{color:var(--ink);font-weight:600}
+.act{display:inline-flex;align-items:center;gap:8px;white-space:nowrap;font-size:14px;font-weight:650;padding:8px 14px;border-radius:10px;border:1px solid var(--line2);text-decoration:none;background:var(--raise)}
+.act:hover{border-color:var(--ink)}
+.act.pri{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.tag{display:inline-block;font-size:12px;font-weight:650;padding:2px 8px;border-radius:6px;background:var(--c2);color:var(--c);margin-right:8px;vertical-align:1px}
+
+/* merged */
+.chips{display:flex;gap:6px;flex-wrap:wrap;margin:-8px 0 18px}
+.chips button{border:1px solid var(--line);background:var(--raise);border-radius:99px;padding:6px 14px;font-size:14px;font-weight:600;cursor:pointer;color:var(--soft)}
+.chips button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+table{width:100%;border-collapse:collapse}
+.tbl{border:1px solid var(--line);border-radius:16px;overflow:hidden;background:var(--raise)}
+th{text-align:left;font-size:13px;font-weight:600;color:var(--faint);padding:12px 16px;border-bottom:1px solid var(--line);background:var(--surface)}
+td{padding:0;border-top:1px solid var(--line)}
+tbody tr:first-child td{border-top:0}
+td.r,td.p{white-space:nowrap}td>button{all:unset;display:block;box-sizing:border-box;width:100%;padding:14px 16px;cursor:pointer}
+tr:hover td{background:var(--surface)}
+td .fn{font-weight:650}td .fd{font-size:13px;color:var(--faint);overflow-wrap:anywhere}
+.r{text-align:right}
+.minus{color:var(--merged);font-weight:650}
+
+/* parked */
+.stack{display:flex;height:14px;border-radius:99px;overflow:hidden;gap:2px;margin:0 0 26px}
+.stack i{display:block;background:var(--c)}
+.grp{border:1px solid var(--line);border-radius:16px;background:var(--raise);margin-bottom:12px;overflow:hidden}
+.grp summary{list-style:none;cursor:pointer;display:grid;grid-template-columns:auto 1fr auto auto;gap:14px;align-items:center;padding:18px 22px}
+.grp summary::-webkit-details-marker{display:none}
+.grp summary .t{font-weight:650;font-size:17px}
+.grp summary .n{font-size:15px;font-weight:650;color:var(--soft)}
+.grp summary .chev{transition:transform .2s;color:var(--faint)}
+.grp[open] .chev{transform:rotate(90deg)}
+.grp .do{margin:0;padding:0 22px 16px 45px;color:var(--soft);font-size:15px}
+.grp ul{list-style:none;margin:0;padding:0 22px 14px 45px;columns:2 320px;column-gap:28px}
+.grp li{padding:7px 0;border-top:1px dashed var(--line);break-inside:avoid;font-size:15px}
+.grp li button{all:unset;cursor:pointer;font-weight:600}
+.grp li button:hover{text-decoration:underline;text-underline-offset:3px}
+.grp li small{color:var(--faint);margin-left:6px}
+
+/* shift */
+.bar{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:-8px 0 16px}
+select{border:1px solid var(--line2);background:var(--raise);border-radius:10px;padding:9px 12px;font:inherit;font-size:14px;max-width:100%}
+.play{border:0;border-radius:10px;padding:9px 18px;background:var(--ink);color:var(--bg);font-weight:650;font-size:14px;cursor:pointer;min-width:120px}
+.stage{border:1px solid var(--line);border-radius:16px;overflow-x:auto;background:var(--raise)}
+.stage svg{display:block;width:100%;min-width:820px}
+.stage text{font:500 12px Geist,monospace;fill:var(--soft)}
+.log{display:flex;gap:18px;align-items:baseline;padding:12px 4px 0;font-size:14px;flex-wrap:wrap}
+.log .mono{color:var(--faint)}
+.legend{display:flex;flex-wrap:wrap;gap:6px 20px;font-size:13px;color:var(--soft);padding:10px 4px 0}
+.legend i{display:inline-block;width:12px;height:8px;border-radius:2px;margin-right:6px;background:var(--c)}
+
+/* engine */
+.stats{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:1px;background:var(--line);border:1px solid var(--line);border-radius:16px;overflow:hidden}
+.stats div{background:var(--raise);padding:18px 20px}
+.stats dt{font-size:13px;font-weight:600;color:var(--faint)}
+.stats dd{margin:4px 0 0;font-size:26px;font-weight:700;letter-spacing:-.03em}
+.stats dd small{display:block;font-size:13px;font-weight:550;color:var(--soft);letter-spacing:0;margin-top:2px}.stats div:last-child dd{font-size:17px;letter-spacing:-.01em;padding-top:8px}
+.prov{margin:18px 0 0;font-size:14px;color:var(--faint)}
+footer{border-top:1px solid var(--line);padding:24px 0 48px;color:var(--faint);font-size:14px;display:flex;gap:16px;flex-wrap:wrap;justify-content:space-between}
+
+/* sheet */
+dialog{border:0;padding:0;margin:0 0 0 auto;height:100vh;max-height:100vh;width:min(720px,100vw);background:var(--bg);color:var(--ink);box-shadow:-30px 0 80px -30px rgba(11,17,24,.5)}
+dialog[open]{animation:in .28s cubic-bezier(.2,.8,.2,1)}
+@keyframes in{from{transform:translateX(40px);opacity:0}}
+dialog::backdrop{background:rgba(11,17,24,.42)}
+.sheet-h{position:sticky;top:0;background:var(--bg);border-bottom:1px solid var(--line);display:flex;align-items:center;gap:12px;padding:14px 24px;z-index:1}
+.sheet-h .x{margin-left:auto;border:1px solid var(--line2);background:var(--raise);border-radius:8px;padding:5px 12px;font-size:14px;font-weight:600;cursor:pointer}
+.in{padding:24px;display:grid;gap:26px}
+.in h3{margin:0;font-size:28px;letter-spacing:-.03em;line-height:1.15;overflow-wrap:anywhere}
+.in .path{margin:6px 0 0;color:var(--faint);font-size:14px;overflow-wrap:anywhere}
+.in h4{margin:0 0 10px;font-size:14px;font-weight:650;color:var(--soft)}
+.why{margin:0;font-size:17px;padding:14px 16px;border-radius:12px;background:var(--c2);color:var(--ink)}
+.facts{display:flex;flex-wrap:wrap;gap:10px 32px;margin:0}
+.facts dt{font-size:13px;color:var(--faint);font-weight:600}.facts dd{margin:0;font-weight:650}
+.diff{margin:0;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:10px 0;overflow:auto;font:400 12.5px/1.7 Geist,monospace;max-height:420px}
+.diff div{padding:0 16px;white-space:pre;width:max-content;min-width:100%}
+.diff .a{background:var(--add-bg);color:var(--add)}.diff .d{background:var(--del-bg);color:var(--del)}.diff .h{color:var(--you);padding-top:6px}
+.tl{list-style:none;margin:0;padding:0;position:relative}
+.tl li{display:grid;grid-template-columns:18px 132px 1fr;gap:10px;padding:7px 0;font-size:14px;align-items:baseline}
+.tl li i{width:9px;height:9px;border-radius:50%;background:var(--c,var(--line2));align-self:center}
+.tl time{color:var(--faint)}
+
+@media(max-width:860px){.wrap{padding:0 18px}.hero{grid-template-columns:1fr;gap:32px;padding:40px 0}.note{margin:0}.top nav{display:none}.row{grid-template-columns:1fr}.hide-s{display:none}.grp ul,.grp .do{padding-left:22px}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header class="top">
+  <a class="logo" href="#"><svg viewBox="-100 -100 200 200" aria-hidden="true"><path id="wheel" fill="currentColor"/><circle r="26" fill="var(--bg)"/></svg>strict-ratchet</a>
+  <span class="pill" id="range"></span>
+  <nav><a href="#needs">Needs you</a><a href="#ratchet">Ratchet</a><a href="#merged">Merged</a><a href="#parked">Left alone</a><a href="#shift">Replay</a><a href="#engine">Engine room</a></nav>
+</header>
+
+<section class="hero">
+  <div><p class="kicker">Good morning.</p><h1 id="h1"></h1><p class="lead" id="lead"></p></div>
+  <div class="score" id="score"></div>
+  <p class="note" id="note"></p>
+</section>
+
+<section class="blk" id="needs"><div class="sh"><h2>Needs you</h2><span class="count num" id="nc"></span></div>
+<p class="sub">The crew only merges what it can prove. These are the calls it left for a person.</p><div class="rows" id="nrows"></div></section>
+
+<section class="blk" id="ratchet"><div class="sh"><h2>The ratchet</h2></div>
+<p class="sub">Strict-only errors at the start of each run. Every clean file is locked in by CI, so the line can only go down.</p><div class="charts" id="charts"></div></section>
+
+<section class="blk" id="merged"><div class="sh"><h2>Merged</h2><span class="count num" id="mc"></span></div>
+<p class="sub">Each one changed types only: the compiled JavaScript is identical. The crew merges only after CI and the SonarQube gate pass.</p>
+<div class="chips" id="chips" role="group" aria-label="Filter by project"></div>
+<div class="tbl"><table><thead><tr><th>File</th><th class="hide-s">Project</th><th class="r">Errors</th><th class="r hide-s">Gate wait</th><th class="r">Merged</th></tr></thead><tbody id="mrows"></tbody></table></div></section>
+
+<section class="blk" id="parked"><div class="sh"><h2>Left alone, and why</h2><span class="count num" id="pc"></span></div>
+<p class="sub">Nothing here was merged. Each file kept its reason, so this list is tomorrow's work, not a mystery.</p><div class="stack" id="stack" aria-hidden="true"></div><div id="groups"></div></section>
+
+<section class="blk" id="shift"><div class="sh"><h2>Replay a shift</h2></div>
+<p class="sub">Every bar is a step from the run log, drawn to scale.</p>
+<div class="bar"><select id="run" aria-label="Choose a run"></select><button class="play" id="play">Replay</button></div>
+<div class="stage" id="stage"></div>
+<div class="log" aria-live="off"><span class="mono num" id="lt"></span><span id="lm"></span><span class="mono" id="lc" style="margin-left:auto"></span></div>
+<div class="legend"><span><i style="--c:var(--you)"></i>Tirion fixing</span><span><i style="--c:var(--check)"></i>Checks</span><span><i style="--c:var(--parked-fill)"></i>Waiting for the SonarQube gate</span><span><i style="--c:var(--merged)"></i>Merged</span><span><i style="--c:var(--red)"></i>Stopped</span><span><i style="--c:var(--faint);width:3px"></i>Heartbeat</span></div></section>
+
+<section class="blk" id="engine"><div class="sh"><h2>Engine room</h2></div>
+<p class="sub">How the crew behaved, for anyone deciding whether to leave it running.</p><dl class="stats" id="stats"></dl><p class="prov" id="prov"></p></section>
+<footer><span>strict-ratchet · fixes by Tirion, agents on Omega, gated by SonarQube</span><a href="https://github.com/ananyasaras/strict-ratchet">github.com/ananyasaras/strict-ratchet</a></footer>
+</div>
+<dialog id="dlg" aria-labelledby="dt"></dialog>
+<script>
+const D = /*%%DATA%%*/null;
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+const base = (p) => p.split("/").at(-1), dir = (p) => p.split("/").slice(0, -1).join("/") || ".", short = (r) => r.split("/").at(-1);
+const tz = new URLSearchParams(location.search).get("tz") || undefined;
+const fmt = (o) => new Intl.DateTimeFormat("en-GB", { ...o, timeZone: tz });
+const time = (t, s) => fmt({ hour: "2-digit", minute: "2-digit", second: s ? "2-digit" : undefined }).format(t);
+const day = (t) => fmt({ day: "numeric", month: "short" }).format(t);
+const plural = (n, w, p = w + "s") => `${n} ${n === 1 ? w : p}`;
+const dur = (ms) => { const m = Math.round(ms / 6e4); return m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m} min`; };
+
+let w = ""; for (let i = 0; i < 12; i++) { const a = i / 12 * 6.2832 - 1.5708, b = (i + .9) / 12 * 6.2832 - 1.5708; w += `${i ? "L" : "M"}${Math.cos(a) * 70} ${Math.sin(a) * 70}L${Math.cos(b) * 98} ${Math.sin(b) * 98}`; }
+$("wheel").setAttribute("d", w + "Z");
+
+/* ---- what each file's state means, in plain words ---- */
+function need(f) {
+  const r = f.reason || "";
+  if (/gate remains pending/.test(r)) return { t: "SonarQube was still checking when the run ended", act: "Merge it if the gate is green" };
+  if (/no gate verdict|gate_timeout/.test(r)) return { t: "SonarQube never gave a verdict", act: "Merge it if the gate is green" };
+  if (/ci_red/.test(r)) return { t: /more than the target/.test(r) ? "A check failed, and the fix touched a second file" : "A check failed on the pull request", act: "See the failing check" };
+  const why = (f.triage || []).filter((x) => !/clean rule|model/.test(x));
+  return { t: "Too risky for the crew to try", d: why.length ? why.join(", ") : f.errors > 30 ? "more than 30 strict errors" : f.file.endsWith(".d.ts") ? "public type definitions" : "flagged by triage", act: "Do this one by hand" };
+}
+const GROUPS = [
+  ["held", "Not attempted: triage held it back", "Triage stopped these before the fixer ran. The local triage model was asked and said to leave them, or was not reachable. Worth another night with it running."],
+  ["lint", "Strict mode and the project's linter disagree", "The fix needs a type assertion that the project's lint rules reject. Fix by hand, or decide whether that rule still earns its place."],
+  ["emit", "The fix would have changed the compiled JavaScript", "No types-only fix was found. Changing behaviour is a person's call."],
+  ["banned", "The only fix used a banned shortcut", "It reached for ! or any. Those hide the problem, so the crew refused."],
+  ["left", "Errors were still left after the fix", "The fix was incomplete. Requeue it, or finish it by hand."],
+  ["stopped", "The fixer stopped without a usable fix", "Tirion ended without a fix the checks could judge. Requeue it for another night."],
+];
+function group(f) {
+  const r = f.reason || "";
+  if (!f.attempted && !/verify failed|fixer failed|tirion/.test(r)) return "held";
+  if (/lint failed/.test(r)) return "lint";
+  if (/transpiled JS differs/.test(r)) return "emit";
+  if (/banned pattern/.test(r)) return "banned";
+  if (/still has strict errors|rose elsewhere/.test(r)) return "left";
+  return "stopped";
+}
+const groupName = (f) => GROUPS.find((g) => g[0] === group(f))[1];
+
+/* ---- a file's events: its last attempt, from the run logs ---- */
+function trail(f) {
+  if (!f.id) return [];
+  const all = D.runs.flatMap((r) => r.events.filter((e) => e.fileId === f.id || e.fileIds?.includes(f.id)));
+  let i = all.findLastIndex((e) => e.e === "fixer.start" && !e.attempt);
+  if (i > 0 && all[i - 1].e === "fixer.orphan_recovered") i--;
+  if (i > 0 && all[i - 1].e === "run.recovered") i--;
+  return all.slice(Math.max(i, 0));
+}
+const label = {
+  "fixer.start": () => ["Tirion starts on it", "var(--you)"], "fixer.end": (e) => [e.status === "ok" ? "Fix written" : "Fixer stopped", e.status === "ok" ? "var(--you)" : "var(--red)"],
+  "fix.committed": () => ["Fix committed", "var(--you)"], "verify.result": (e) => [e.ok ? "All checks passed" : "Checks refused it: " + (e.reasons || []).join(", "), e.ok ? "var(--check)" : "var(--red)"],
+  "pr.ready": (e) => ["Pull request #" + e.pr + " opened", "var(--parked-fill)"], "sonar.gate": (e) => [e.status === "OK" ? "SonarQube gate passed" : "SonarQube gate: " + e.status, e.status === "OK" ? "var(--merged)" : "var(--parked-fill)"],
+  "pr.merged": (e) => ["Merged #" + e.pr, "var(--merged)"], "reconcile.merged": (e) => ["Found already merged" + (e.pr ? " #" + e.pr : ""), "var(--merged)"],
+  "run.recovered": () => ["Crash found, file picked back up", "var(--red)"], "fixer.orphan_recovered": () => ["Leftover worker cleared, file reset", "var(--red)"],
+  "workflow.resume": () => ["Resumed from its checkpoint", "var(--soft)"], "night.heartbeat": () => ["Heartbeat", "var(--faint)"],
+  "item.stop": (e) => [e.kind === "retry" ? "One retry, with the evidence" : e.kind === "parked" ? "Left alone" : "Handed to a person", e.kind === "retry" ? "var(--check)" : "var(--red)"],
+};
+
+/* ---- hero ---- */
+const by = (s) => D.files.filter((f) => f.state === s);
+const merged = by("merged"), waiting = by("waiting"), parked = by("parked");
+const before = D.repos.reduce((a, r) => a + r.before, 0), after = D.repos.reduce((a, r) => a + r.after, 0), queued = D.repos.reduce((a, r) => a + r.queued, 0);
+const E = D.engine2;
+$("range").textContent = `${day(E.first)} to ${day(E.last)}`;
+$("h1").textContent = `${plural(merged.length, "file")} ${merged.length === 1 ? "is" : "are"} strict now.`;
+$("lead").innerHTML = `The crew removed <b class="num">${before - after}</b> of <b class="num">${before}</b> strict-only errors across ${plural(D.repos.length, "project")}. <b class="num">${waiting.length}</b> ${waiting.length === 1 ? "file needs" : "files need"} a decision from you, and <b class="num">${parked.length}</b> were left alone, each with its reason.`;
+const tile = (href, c, k, v, s) => `<a href="${href}"><span class="k"><span class="dot" style="--c:${c}"></span>${k}</span><div class="v num">${v}</div><span class="s">${s}</span></a>`;
+$("score").innerHTML = tile("#merged", "var(--merged)", "Merged", merged.length, "compiled JS unchanged") + tile("#needs", "var(--you)", "Needs you", waiting.length, "a call for a person") + tile("#parked", "var(--parked-fill)", "Left alone", parked.length, "each with a reason") + tile("#ratchet", "var(--faint)", "Strict errors left", after, `down from ${before}`);
+$("note").innerHTML = `<span class="beat"></span>${plural(E.runs, "run")} logged, a heartbeat every minute (longest gap ${Math.round(E.gap / 1000)} s), and ${plural(E.recovered, "interrupted file")} picked back up, none with a second pull request.`;
+
+/* ---- needs you ---- */
+$("nc").textContent = waiting.length;
+const fileUrl = (f) => `https://github.com/${f.repo}/blob/HEAD/${f.file}`;
+$("nrows").innerHTML = waiting.sort((a, b) => (b.pr ? 1 : 0) - (a.pr ? 1 : 0)).map((f) => {
+  const n = need(f), i = D.files.indexOf(f);
+  return `<div class="row"><div><div class="f"><button class="lnk" data-i="${i}" style="all:unset;cursor:pointer">${esc(base(f.file))}</button><small>${esc(short(f.repo))}</small></div><div class="w"><b>${esc(n.t)}</b>${n.d ? ` (${esc(n.d)})` : ""}. ${esc(n.act)}.</div></div>${f.pr ? `<a class="act pri" href="https://github.com/${f.repo}/pull/${f.pr}">Open #${f.pr}</a>` : `<a class="act" href="${fileUrl(f)}">Open file</a>`}</div>`;
+}).join("");
+
+/* ---- ratchet charts ---- */
+$("charts").innerHTML = D.repos.map((r) => {
+  const s = D.series[r.repo], W = 520, H = 170, P = 8, t0 = s[0][0], t1 = s.at(-1)[0], span = r.before - r.after || 1;
+  const lo = r.after - span * .35, hi = r.before + span * .12, X = (t) => P + (t - t0) / (t1 - t0 || 1) * (W - 2 * P), Y = (v) => 12 + (hi - v) / (hi - lo) * (H - 40);
+  let d = `M${X(s[0][0])} ${Y(s[0][1])}`;
+  for (let i = 1; i < s.length; i++) d += `H${X(s[i][0])}V${Y(s[i][1])}`;
+  const area = d + `V${Y(r.before)}H${X(t0)}Z`;
+  const n = r.merged;
+  return `<div class="chart"><h3>${esc(short(r.repo))}</h3><div class="big num">${r.before} → <span>${r.after}</span></div><div class="meta">${plural(n, "file")} ratcheted, ${r.before - r.after} errors gone</div>
+  <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Strict errors over time, from ${r.before} to ${r.after}"><line x1="${P}" x2="${W - P}" y1="${Y(r.before)}" y2="${Y(r.before)}" stroke="var(--line2)" stroke-dasharray="4 4"/><path d="${area}" fill="var(--merged-bg)"/><path d="${d}" fill="none" stroke="var(--merged)" stroke-width="2.5" stroke-linejoin="round"/>${s.slice(1, -1).map(([t, v]) => `<circle cx="${X(t)}" cy="${Y(v)}" r="3" fill="var(--raise)" stroke="var(--merged)" stroke-width="2"/>`).join("")}<circle cx="${X(t1)}" cy="${Y(r.after)}" r="5" fill="var(--merged)"/><text x="${P}" y="${H - 6}">${day(t0)}</text><text x="${W - P}" y="${H - 6}" text-anchor="end">${day(t1)}</text></svg></div>`;
+}).join("");
+
+/* ---- merged table ---- */
+let proj = "all";
+const gateWait = (f) => trail(f).find((e) => e.gateElapsedMs)?.gateElapsedMs;
+merged.sort((a, b) => (b.mergedAt || 0) - (a.mergedAt || 0));
+function mtable() {
+  const list = merged.filter((f) => proj === "all" || f.repo === proj);
+  $("mc").textContent = merged.length;
+  $("chips").innerHTML = [["all", "All projects"], ...D.repos.map((r) => [r.repo, short(r.repo)])].map(([k, t]) => `<button data-k="${esc(k)}" aria-pressed="${k === proj}">${esc(t)} <span class="num">${k === "all" ? merged.length : merged.filter((f) => f.repo === k).length}</span></button>`).join("");
+  $("mrows").innerHTML = list.map((f) => { const i = D.files.indexOf(f), g = gateWait(f), b = (x, c = "") => `<td class="${c}"><button data-i="${i}">${x}</button></td>`;
+    return `<tr>${b(`<div class="fn">${esc(base(f.file))}</div><div class="fd mono">${esc(dir(f.file))}</div>`)}${b(esc(short(f.repo)), "hide-s p")}${b(`<span class="minus num">−${f.errors ?? "?"}</span>`, "r")}${b(g ? `<span class="num">${Math.round(g / 1000)} s</span>` : "<span style='color:var(--faint)'>–</span>", "r hide-s")}${b(f.mergedAt ? `<span class="num">${day(f.mergedAt)}, ${time(f.mergedAt)}</span>` : "", "r")}</tr>`; }).join("");
+}
+$("chips").onclick = (e) => { const k = e.target.closest("button")?.dataset.k; if (k) { proj = k; mtable(); } };
+mtable();
+
+/* ---- parked groups ---- */
+$("pc").textContent = parked.length;
+const groups = GROUPS.map(([k, t, d]) => ({ k, t, d, files: parked.filter((f) => group(f) === k) })).filter((g) => g.files.length).sort((a, b) => b.files.length - a.files.length);
+const shade = (i) => `color-mix(in oklab, var(--parked-fill) ${100 - i * 14}%, var(--bg))`;
+$("stack").innerHTML = groups.map((g, i) => `<i style="flex:${g.files.length};--c:${shade(i)}" title="${esc(g.t)}"></i>`).join("");
+$("groups").innerHTML = groups.map((g, i) => `<details class="grp"${i < 2 ? " open" : ""}><summary><span class="dot" style="--c:${shade(i)}"></span><span class="t">${esc(g.t)}</span><span class="n num">${g.files.length}</span><span class="chev">›</span></summary><p class="do">${esc(g.d)}</p><ul>${g.files.sort((a, b) => (a.errors || 0) - (b.errors || 0)).map((f) => `<li><button data-i="${D.files.indexOf(f)}">${esc(base(f.file))}</button><small>${esc(short(f.repo))}${f.errors ? ", " + plural(f.errors, "error") : ""}</small></li>`).join("")}</ul></details>`).join("");
+
+/* ---- shift replay ---- */
+let R, X, Wd = 1200, L = 270, cur = 0, raf = 0;
+function drawShift(r) {
+  R = r; const lanes = [...new Set(r.events.filter((e) => e.fileId && e.e !== "item.stop").map((e) => e.fileId))].slice(0, 12);
+  const H = 50 + Math.max(lanes.length, 3) * 32 + 30, span = Math.max(r.end - r.start, 6e4); X = (t) => L + (t - r.start) / span * (Wd - L - 24);
+  let s = `<svg viewBox="0 0 ${Wd} ${H}" role="img" aria-label="Timeline of ${plural(lanes.length, "file")}"><defs><clipPath id="clip"><rect id="cr" x="0" y="0" width="${Wd}" height="${H}"/></clipPath></defs>`;
+  const step = [1, 2, 5, 10, 15, 30].find((m) => span / 6e4 / m <= 9) || 60;
+  for (let t = Math.ceil(r.start / (step * 6e4)) * step * 6e4; t < r.end; t += step * 6e4) s += `<line x1="${X(t)}" x2="${X(t)}" y1="30" y2="${H - 22}" stroke="var(--line)"/><text x="${X(t)}" y="20" text-anchor="middle">${time(t)}</text>`;
+  lanes.forEach((id, i) => { const y = 40 + i * 32, m = D.names[id], nm = m ? base(m.file) : id; s += `<text x="16" y="${y + 15}">${esc(nm.length > 30 ? nm.slice(0, 29) + "…" : nm)}</text>`; });
+  s += `<g clip-path="url(#clip)">`;
+  for (const e of r.events) if (e.e === "night.heartbeat") s += `<rect x="${X(e.t) - 1}" y="${H - 18}" width="2" height="10" rx="1" fill="var(--faint)"/>`;
+  lanes.forEach((id, i) => {
+    const y = 40 + i * 32, ev = r.events.filter((e) => e.fileId === id);
+    const box = (p, q, c) => `<rect x="${X(p)}" y="${y}" width="${Math.max(X(q) - X(p) - 2, 3)}" height="22" rx="5" fill="${c}"/>`;
+    ev.forEach((e, j) => { const nx = ev.slice(j + 1).find((z) => z.e !== "fix.committed"), end = nx ? nx.t : r.end;
+      if (e.e === "fixer.start") s += box(e.t, end, "var(--you)"); if (e.e === "fixer.end" && e.status === "ok") s += box(e.t, end, "var(--check)"); if (e.e === "pr.ready") s += box(e.t, Math.min(end, r.end), "var(--parked-fill)"); });
+    for (const e of ev) {
+      if (e.e === "pr.merged") s += `<rect x="${X(e.t) - 2}" y="${y - 2}" width="68" height="26" rx="6" fill="var(--merged)"/><text x="${X(e.t) + 32}" y="${y + 15}" text-anchor="middle" style="fill:#fff;font-weight:600">merged</text>`;
+      if (e.e === "item.stop" && e.kind !== "retry") s += `<rect x="${X(e.t) - 2}" y="${y}" width="8" height="22" rx="3" fill="var(--red)"/>`;
+      if (e.e === "fixer.orphan_recovered") s += `<circle cx="${X(e.t) - 6}" cy="${y + 11}" r="5" fill="var(--red)"/>`;
+    }
+  });
+  s += `</g><line id="cur" y1="28" y2="${H}" stroke="var(--ink)" stroke-width="2"/></svg>`;
+  $("stage").innerHTML = s; seek(1);
+}
+function seek(k) {
+  cur = Math.min(Math.max(k, 0), 1);
+  const t = R.start + (R.end - R.start) * cur, x = X(t);
+  $("cur").setAttribute("x1", x); $("cur").setAttribute("x2", x); $("cr").setAttribute("width", cur >= 1 ? Wd : x);
+  const past = R.events.filter((e) => e.t <= t), e = past.filter((z) => z.e !== "night.heartbeat").at(-1), m = D.names[e?.fileId || e?.fileIds?.[0]];
+  $("lt").textContent = time(t, true); $("lm").textContent = e ? `${label[e.e](e)[0]}${m ? " · " + base(m.file) : ""}` : "Shift starts";
+  $("lc").textContent = `${plural(past.filter((z) => z.e === "pr.merged").length, "merge")} · ${plural(past.filter((z) => z.e === "night.heartbeat").length, "heartbeat")}`;
+}
+const stop = () => { cancelAnimationFrame(raf); raf = 0; $("play").textContent = "Replay"; };
+$("play").onclick = () => { if (raf) return stop(); const from = cur >= 1 ? 0 : cur, t0 = performance.now(); $("play").textContent = "Pause";
+  const f = (now) => { seek(from + (now - t0) / 22000); if (cur >= 1) return stop(); raf = requestAnimationFrame(f); }; raf = requestAnimationFrame(f); };
+$("stage").onclick = (e) => { const b = $("stage").querySelector("svg").getBoundingClientRect(), x = (e.clientX - b.left) / b.width * Wd; if (x > L) { stop(); seek((x - L) / (Wd - L - 24)); } };
+const worked = D.runs.filter((r) => r.events.some((e) => e.e === "fixer.start"));
+$("run").innerHTML = worked.map((r, i) => { const m = r.events.filter((e) => e.e === "pr.merged").length; return `<option value="${i}">${day(r.start)}, ${time(r.start)} to ${time(r.end)} · ${m ? m + " merged" : "nothing merged"}${r.finished ? "" : " · killed"}</option>`; }).join("");
+$("run").onchange = (e) => { stop(); drawShift(worked[e.target.value]); };
+const score = (r) => r.events.filter((e) => e.e === "pr.merged").length * 1e13 + r.start;
+const best = worked.reduce((a, r, i) => score(r) > score(worked[a]) ? i : a, 0);
+$("run").value = best; drawShift(worked[best]);
+
+/* ---- engine room ---- */
+const st = (k, v, s = "") => `<div><dt>${k}</dt><dd class="num">${v}${s ? `<small>${s}</small>` : ""}</dd></div>`;
+$("stats").innerHTML = st("Runs logged", E.runs) + st("Longest run", dur(E.longest)) + st("Heartbeats", E.beats, `longest gap ${Math.round(E.gap / 1000)} s`) + st("Interrupted files recovered", E.recovered) + st("Merged by the crew on its own", D.runs.reduce((n, r) => n + r.events.filter((e) => e.e === "pr.merged").length, 0), "no person involved") + st("Tirion sessions", D.engine.sessions) + st("Model usage", "$" + D.engine.usage.toFixed(2), "covered by the plan") + st("Models", E.models.map((m) => m.split("/")[1]).join(" · "));
+$("prov").textContent = `Every number on this page is computed from ${plural(D.runs.length, "run log")} in runs/ and ${D.report}. Nothing is typed in by hand.`;
+
+/* ---- file sheet ---- */
+const STATE = { merged: ["Merged", "var(--merged)", "var(--merged-bg)"], waiting: ["Needs you", "var(--you)", "var(--you-bg)"], parked: ["Left alone", "var(--parked)", "var(--parked-bg)"] };
+function diff(d) { return d.split("\n").filter((l) => !/^(index |--- |\+\+\+ |new file)/.test(l)).map((l) => /^diff/.test(l) ? `<div class="h">${esc(l.split(" b/").at(-1))}</div>` : `<div class="${l[0] === "+" ? "a" : l[0] === "-" ? "d" : /^@@/.test(l) ? "h" : ""}">${esc(l) || " "}</div>`).join(""); }
+function open(f) {
+  const [nm, c, c2] = STATE[f.state], t = trail(f).filter((e) => e.e !== "fix.committed"), g = t.find((e) => e.gateElapsedMs);
+  const why = f.state === "merged" ? "" : f.state === "waiting" ? need(f).t + "." : groupName(f) + ".";
+  const facts = [["Project", short(f.repo)], ["Strict errors", f.errors], ["Model", f.model?.split("/")[1]], ["Gate wait", g && Math.round(g.gateElapsedMs / 1000) + " s"]].filter((x) => x[1]);
+  $("dlg").innerHTML = `<div class="sheet-h"><span class="tag" style="--c:${c};--c2:${c2}">${nm}</span>${f.pr ? `<a class="act pri" href="https://github.com/${f.repo}/pull/${f.pr}">Open pull request #${f.pr}</a>` : `<a class="act" href="${fileUrl(f)}">Open file</a>`}<button class="x">Close</button></div>
+  <div class="in"><div><h3 id="dt">${esc(base(f.file))}</h3><p class="path mono">${esc(dir(f.file))}</p></div>${why ? `<p class="why" style="--c2:${c2}">${esc(why)}</p>` : ""}
+  <dl class="facts">${facts.map(([a, b]) => `<div><dt>${a}</dt><dd class="num">${esc(b)}</dd></div>`).join("")}</dl>
+  ${f.diff ? `<div><h4>What changed</h4><div class="diff" tabindex="0">${diff(f.diff)}</div></div>` : ""}
+  <div><h4>What happened</h4>${t.length ? `<ol class="tl">${t.map((e) => { const [x, col] = label[e.e](e); return `<li><i style="--c:${col}"></i><time class="mono num">${day(e.t)} ${time(e.t, true)}</time><span>${esc(x)}</span></li>`; }).join("")}</ol>` : `<p class="path">This file was handled before the run logs began.</p>`}</div></div>`;
+  $("dlg").querySelector(".x").onclick = () => $("dlg").close();
+  $("dlg").showModal();
+}
+document.addEventListener("click", (e) => { const b = e.target.closest("[data-i]"); if (b) open(D.files[b.dataset.i]); });
+$("dlg").onclick = (e) => { if (e.target === $("dlg")) $("dlg").close(); };
+window.film3 = (k, y, file) => { seek(k); scrollTo(0, y); if (file === true && !$("dlg").open) open(D.files.find((f) => f.pr === 12 && f.repo.endsWith("obsidian-linter"))); if (file === false && $("dlg").open) $("dlg").close(); };
+</script>
+</body>
+</html>

@@ -453,3 +453,26 @@ export async function requeueUntried(opts: RequeueUntriedOpts, exec: Exec, log: 
   }
   return files;
 }
+
+/** Requeues parked files whose verdict is a plain fixer failure, not lint, emitted JS, a banned pattern or errors left. */
+export async function requeueFixerFailed(opts: { stateDir: string }, exec: Exec, log: RunLog): Promise<string[]> {
+  requireAbsolute(opts.stateDir);
+  const state = resolve(opts.stateDir);
+  const ledger = new Ledger(join(state, "ledger.sqlite"));
+  let parked: { repo: string; file: string }[];
+  try {
+    parked = ledger.list("parked");
+  } finally {
+    ledger.close();
+  }
+  const files: string[] = [];
+  for (const e of parked) {
+    const id = fileId(e.repo, e.file);
+    const ctxPath = join(state, "items", `${id}.json`);
+    if (!existsSync(ctxPath)) continue;
+    const stop = (JSON.parse(readFileSync(ctxPath, "utf8")) as { stop?: { reason?: string } }).stop;
+    if (typeof stop?.reason !== "string" || !stop.reason.startsWith("fixer failed")) continue;
+    files.push((await requeueItem({ fileId: id, stateDir: state }, exec, log)).file);
+  }
+  return files;
+}

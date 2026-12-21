@@ -6,6 +6,5 @@ forks:
     provider_profile: chatgpt
   - repo: ananyasaras/express-openapi-validator
     sonar_org: ananyasaras
-    # Placeholder: replace with the SonarQube project key once the fork is set up. Until then this fork is skipped and logged.
     sonar_project: "ananyasaras_express-openapi-validator"
     provider_profile: chatgpt

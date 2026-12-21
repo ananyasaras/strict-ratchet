@@ -5,10 +5,19 @@ import type { RunLog } from "../log/runLog.js";
 /** Answers unclear triage cases. Tests always inject a stub; no model is needed to run them. */
 export interface Classifier {
   classify(prompt: string): Promise<"fix" | "park">;
+  /** The model's raw text for the last `classify` call, when a model answered; logged with the decision. */
+  lastRaw?(): string | undefined;
 }
 
 export const OLLAMA_MODEL = "qwen3:4b";
 export const OLLAMA_BASE_URL = "http://127.0.0.1:11434";
+
+/** The rule the model applies; the Verifier and the SonarQube gate still decide what is merged. */
+export const TRIAGE_INSTRUCTIONS =
+  'Answer with exactly one word: "park" or "fix". Answer "park" only for a concrete risk: generated code, a public API, or heavy runtime logic in the change. Otherwise answer "fix".';
+
+/** Qwen3 skips its reasoning block when the prompt carries this switch, so it answers fast. */
+export const NO_THINK = "/no_think";
 
 /** Strips reasoning blocks and reads the one-word answer. Anything but "fix" parks. */
 export function parseAnswer(text: string): "fix" | "park" {
@@ -23,21 +32,29 @@ export function ollamaAsk(baseUrl = OLLAMA_BASE_URL, model = OLLAMA_MODEL): Ask 
   const provider = chatCompletionsModel({ id: "ollama-triage", model, baseUrl: `${baseUrl}/v1`, apiKey: "ollama", retry: false });
   const app = createOmega({
     providers: [provider],
-    agents: [agent({ id: "triage-model", name: "Triage model", instructions: "Answer with exactly one word: fix or park.", model: "ollama-triage", tools: [] })],
+    agents: [agent({ id: "triage-model", name: "Triage model", instructions: TRIAGE_INSTRUCTIONS, model: "ollama-triage", tools: [] })],
   });
   return async (prompt) => {
-    const out = await app.run("triage-model", prompt);
+    const out = await app.run("triage-model", `${prompt}\n${NO_THINK}`);
     return typeof out.content === "string" ? out.content : "";
   };
 }
 
 /** Any failure parks the file: an unavailable model never approves work. */
 export class OmegaClassifier implements Classifier {
+  private raw: string | undefined;
+
   constructor(private readonly ask: Ask = ollamaAsk()) {}
 
+  lastRaw(): string | undefined {
+    return this.raw;
+  }
+
   async classify(prompt: string): Promise<"fix" | "park"> {
+    this.raw = undefined;
     try {
-      return parseAnswer(await this.ask(prompt));
+      this.raw = await this.ask(prompt);
+      return parseAnswer(this.raw);
     } catch {
       return "park";
     }
