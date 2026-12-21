@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { COMMANDS, commonOpts, main, type CliDeps } from "../src/cli.js";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { resolveStateDir } from "../src/config.js";
 import type { RunOpts } from "../src/commands.js";
 
@@ -91,5 +94,32 @@ describe("cli", () => {
   it("parses flags, with env fallbacks", () => {
     const o = commonOpts(["--repo", "me/f", "--provider-profile", "chatgpt", "--sonar-project", "k2", "--state-dir", "s", "--wait"], {});
     expect(o).toMatchObject({ repo: "me/f", owner: "me", providerProfile: "chatgpt", sonarProjectKey: "k2", stateDir: resolveStateDir("s"), wait: true, maxItems: 1, sonarOrg: "" });
+  });
+});
+
+describe("scan", () => {
+  const repo = (files: Record<string, string>) => {
+    const dir = mkdtempSync(join(tmpdir(), "scan-"));
+    writeFileSync(join(dir, "tsconfig.json"), JSON.stringify({ compilerOptions: { target: "es2020", module: "commonjs", lib: ["es2020"], noEmit: true }, include: ["*.ts"] }));
+    for (const [f, c] of Object.entries(files)) {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, f), c);
+    }
+    return dir;
+  };
+  const run = async (args: string[]) => {
+    const out: string[] = [];
+    const code = await main(["scan", ...args], (l) => out.push(l), { env: {}, initFork: async () => ({ prUrl: undefined, skipped: true }), run: async () => ({ fork: "", items: [], reasons: {} }) });
+    return { code, out };
+  };
+  it("lists strict-only errors per file, most first, with totals", async () => {
+    const dir = repo({ "a.ts": "export function f(a) { return a; }\n", "b.ts": "export function g(a, b) { return a + b; }\n", "c.ts": "export const ok: number = 1;\n" });
+    const { code, out } = await run([dir]);
+    expect(code).toBe(0);
+    expect(out).toEqual(["2  b.ts", "1  a.ts", "3 strict-only errors in 2 files"]);
+  });
+  it("needs one path with a tsconfig", async () => {
+    expect((await run([])).code).toBe(2);
+    expect((await run([mkdtempSync(join(tmpdir(), "empty-"))])).out[0]).toContain("no tsconfig.json");
   });
 });

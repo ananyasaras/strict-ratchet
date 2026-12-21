@@ -8,14 +8,15 @@ import { reportNow } from "./report.js";
 import { GhOps } from "./gh.js";
 import { plugWorker, runPlugTest } from "./plugtest.js";
 import { initFork, recordBaseline, requeueItem, requeueMatching, requeueUntried, runFork, UsageError, type CommonOpts, type InitForkResult, type RunOpts, type RunReport } from "./commands.js";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { harvestRepo } from "./harvest/harvest.js";
 import { PathError, resolveConfigFile, resolveStateDirIn } from "./safePath.js";
 import { parseEnv, PROJECT_ROOT, resolveStateDir } from "./config.js";
 import { realExec } from "./exec.js";
 import { RunLog, defaultLogPath } from "./log/runLog.js";
 import { preflightTirion, TirionLauncher } from "./fixer.js";
 
-export const COMMANDS = ["init-fork", "harvest", "run", "requeue", "night", "plug-test", "report"] as const;
+export const COMMANDS = ["init-fork", "harvest", "run", "requeue", "night", "plug-test", "report", "scan"] as const;
 export type Command = (typeof COMMANDS)[number];
 
 function isCommand(value: string | undefined): value is Command {
@@ -29,6 +30,7 @@ export interface CliDeps {
   night?(opts: NightOpts, log: RunLog, runsDir: string): Promise<string[]>;
   report?(stateDir: string, runsDir: string, since: Date | undefined): { md: string; html: string };
   requeue?(fileId: string, stateDir: string): Promise<{ file: string; removedWorktree: boolean }>;
+  scan?(path: string): string[];
   requeueUntried?(stateDir: string, logDirs: string[]): Promise<string[]>;
   requeueMatching?(match: string, since: Date, stateDir: string, logDirs: string[]): Promise<string[]>;
   preflight?(providerProfile: string, env: Record<string, string | undefined>): Promise<void>;
@@ -61,9 +63,20 @@ function defaultDeps(): CliDeps {
       ),
     report: (stateDir, runsDir, since) => reportNow(stateDir, runsDir, since, new Date()),
     requeue: (id, stateDir) => requeueItem({ fileId: id, stateDir }, realExec, new RunLog(defaultLogPath(new Date(), `${stateDir}/logs`))),
+    scan: scanRepo,
     requeueUntried: (stateDir, logDirs) => requeueUntried({ stateDir, logDirs }, realExec, new RunLog(defaultLogPath(new Date(), `${stateDir}/logs`))),
     requeueMatching: (match, since, stateDir, logDirs) => requeueMatching({ match, since, stateDir, logDirs }, realExec, new RunLog(defaultLogPath(new Date(), `${stateDir}/logs`))),
   };
+}
+
+/** Strict-only errors per file of a local TypeScript repo, most errors first, with totals. Reads only; no network. */
+export function scanRepo(path: string): string[] {
+  const root = resolve(path);
+  if (!existsSync(join(root, "tsconfig.json"))) throw new UsageError(`no tsconfig.json in ${root}`);
+  const items = [...harvestRepo("local", root).items].sort((a, b) => b.strictErrors - a.strictErrors || a.file.localeCompare(b.file, "en"));
+  const total = items.reduce((n, i) => n + i.strictErrors, 0);
+  const width = String(items[0]?.strictErrors ?? 0).length;
+  return [...items.map((i) => `${String(i.strictErrors).padStart(width)}  ${i.file}`), `${total} strict-only error${total === 1 ? "" : "s"} in ${items.length} file${items.length === 1 ? "" : "s"}`];
 }
 
 /* v8 ignore start */
@@ -145,6 +158,12 @@ export async function main(argv: string[], out: (line: string) => void = console
       out(`provider profiles: ${[...new Set(opts.forks.map((fork) => fork.providerProfile))].join(", ")}`);
       const log = new RunLog(defaultLogPath(new Date(), runsDir));
       for (const l of await (deps.night ?? (async () => []))(opts, log, runsDir)) out(l);
+      return 0;
+    }
+    if (cmd === "scan") {
+      const { positionals } = parseArgs({ args: rest, allowPositionals: true, options: {} });
+      if (positionals.length !== 1 || !positionals[0]) throw new UsageError("usage: ratchet scan <path>");
+      for (const l of (deps.scan ?? scanRepo)(positionals[0])) out(l);
       return 0;
     }
     if (cmd === "report") {

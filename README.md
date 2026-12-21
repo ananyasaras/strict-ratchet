@@ -10,7 +10,8 @@ through them while you sleep: [Omega](https://github.com/future-agi/omega) coord
 progress, [Tirion](https://github.com/tirioncode/tirion) writes each fix, and nothing is merged unless the checks and
 the SonarQube quality gate pass.
 
-Built for the WeMakeDevs **Night Shift** hackathon with Tirion
+Built for the WeMakeDevs **Night Shift** hackathon, mainly with Tirion.
+
 ## Results
 
 Measured on forks of two real TypeScript projects,
@@ -80,6 +81,18 @@ journal. On restart the crew:
 Every night ends with a report (Markdown and HTML) in `runs/`: files fixed, pull requests waiting for you, parked
 files with reasons, crash recoveries and model usage, with an honest one-line verdict at the top.
 
+## Try it on your repo
+
+See how far a local TypeScript project is from `strict`, with no tokens and no network:
+
+```sh
+npm ci && npm run build
+node dist/cli.js scan ~/code/my-project
+```
+
+It prints the strict-only errors per file, most first, then the totals. The project needs a `tsconfig.json`, and its
+dependencies installed so types resolve.
+
 ## Setup
 
 Requirements: Node.js 22.18 or later, [`tirion`](https://github.com/tirioncode/tirion) signed in to a model provider,
@@ -115,7 +128,8 @@ node dist/cli.js night --hours 6
 | --- | --- |
 | `night [--hours N] [--max-items N]` | Works every fork until the time is up. `--max-items` is per fork per cycle. |
 | `report [--since <ISO date>]` | Rebuilds the morning report from the ledger and logs. |
-| `requeue <fileId>` | Puts a parked file back in the queue. |
+| `requeue <fileId>` | Puts a parked file back in the queue. `requeue --untried` does it for every parked file the fixer never started on. |
+| `scan <path>` | Strict-only errors per file for a local repo. Read-only. |
 | `plug-test [--runs N]` | Kills a stubbed run at different steps and checks that nothing is repeated. |
 
 No new fixer starts after the deadline; work in progress is saved and picked up by the next run.
@@ -128,7 +142,8 @@ change only their target file, so outstanding ones never conflict over a shared 
 
 ## Run logs
 
-`runs/` holds the timestamped JSON log of every night (one event per line) and its morning report.
+`runs/` holds, for every night, a timestamped JSON log (one event per line), a plain-sentence `.log` beside it with local
+times and one heartbeat line per ten minutes, and the morning report.
 
 ## Development
 
