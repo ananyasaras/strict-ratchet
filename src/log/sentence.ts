@@ -1,8 +1,20 @@
 /** One plain sentence per log event, for people. The JSONL stays the machine record. */
 
+import { statSync } from "node:fs";
+
 const str = (v: unknown): string => (typeof v === "string" ? v : v === undefined || v === null ? "" : JSON.stringify(v));
 const first = (v: unknown): string => str(v).split("\n")[0]?.slice(0, 160) ?? "";
 const item = (e: Record<string, unknown>): string => (e["file"] ? str(e["file"]) : `item ${str(e["fileId"])}`);
+
+/** " (N KB)" from the file on disk, or nothing when it cannot be read. */
+function boardSize(p: unknown): string {
+  if (typeof p !== "string") return "";
+  try {
+    return ` (${Math.max(1, Math.round(statSync(p).size / 1024))} KB)`;
+  } catch {
+    return "";
+  }
+}
 
 const SENTENCES: Record<string, (e: Record<string, unknown>) => string> = {
   "night.start": (e) => `Night shift started for ${str(e["hours"])} hours, until ${str(e["until"])}, on ${Array.isArray(e["forks"]) ? e["forks"].join(", ") : "no forks"}.`,
@@ -34,6 +46,7 @@ const SENTENCES: Record<string, (e: Record<string, unknown>) => string> = {
   "ledger.transition": (e) => `${str(e["fileId"])} moved from ${str(e["from"])} to ${str(e["to"])}.`,
   "item.requeued": (e) => `Put ${str(e["file"])} back in the queue.`,
   "night.report": (e) => `Morning report written to ${str(e["md"])}.`,
+  "night.board": (e) => `Morning report written to ${str(e["path"])}${boardSize(e["path"])}.`,
 };
 
 export function sentence(event: string, data: Record<string, unknown>): string {
