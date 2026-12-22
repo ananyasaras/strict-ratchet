@@ -1,0 +1,61 @@
+2026-12-22 23:19:58 UTC  Night shift started for 0.25 hours, until 2026-12-22T23:34:58.096Z, on ananyasaras/obsidian-linter, ananyasaras/express-openapi-validator.
+2026-12-22 23:20:09 UTC  ananyasaras/obsidian-linter starts with 443 strict-only errors.
+2026-12-22 23:20:13 UTC  ananyasaras/express-openapi-validator starts with 283 strict-only errors.
+2026-12-22 23:20:13 UTC  Started working on ananyasaras/obsidian-linter.
+2026-12-22 23:20:22 UTC  Found 28 files with strict-only errors in ananyasaras/obsidian-linter.
+2026-12-22 23:20:22 UTC  The local triage model answered, so unclear files will be asked about.
+2026-12-22 23:20:22 UTC  harvest.enqueued: fileId e699f665840c, repo ananyasaras/obsidian-linter, file src/cm6/rule-alias-suggester.ts, strictErrors 1, deduped true.
+2026-12-22 23:20:22 UTC  harvest.enqueued: fileId 8fa56c8fe14b, repo ananyasaras/obsidian-linter, file src/linter-error.ts, strictErrors 1, deduped true.
+2026-12-22 23:20:22 UTC  harvest.enqueued: fileId e79af6df7cba, repo ananyasaras/obsidian-linter, file src/rules.ts, strictErrors 2, deduped true.
+2026-12-22 23:20:22 UTC  harvest.enqueued: fileId 6776873620ad, repo ananyasaras/obsidian-linter, file src/rules/default-language-for-code-fences.ts, strictErrors 2, deduped true.
+2026-12-22 23:20:22 UTC  harvest.enqueued: fileId 60a644a946fc, repo ananyasaras/obsidian-linter, file src/rules/escape-yaml-special-characters.ts, strictErrors 3, deduped true.
+2026-12-22 23:20:22 UTC  harvest.enqueued: fileId e0f85d69e94b, repo ananyasaras/obsidian-linter, file src/rules/force-yaml-escape.ts, strictErrors 3, deduped true.
+2026-12-22 23:20:22 UTC  harvest.enqueued: fileId 0528b2c58f18, repo ananyasaras/obsidian-linter, file src/option.ts, strictErrors 4, deduped true.
+2026-12-22 23:20:22 UTC  harvest.enqueued: fileId 15aff20016a7, repo ananyasaras/obsidian-linter, file src/rules-runner/file-lint-manager.ts, strictErrors 4, deduped true.
+2026-12-22 23:20:22 UTC  harvest.enqueued: fileId 2950a6f178df, repo ananyasaras/obsidian-linter, file src/rules/ordered-list-style.ts, strictErrors 4, deduped true.
+2026-12-22 23:20:22 UTC  harvest.enqueued: fileId f321c4d22e9a, repo ananyasaras/obsidian-linter, file src/rules/yaml-title.ts, strictErrors 4, deduped true.
+2026-12-22 23:20:22 UTC  harvest.enqueued: fileId 1189df46da7f, repo ananyasaras/obsidian-linter, file src/rules/no-bare-urls.ts, strictErrors 5, deduped true.
+2026-12-22 23:20:22 UTC  harvest.enqueued: fileId 1909fbb0ec41, repo ananyasaras/obsidian-linter, file src/rules/auto-correct-common-misspellings.ts, strictErrors 8, deduped true.
+2026-12-22 23:20:22 UTC  harvest.enqueued: fileId 6c7d4402870c, repo ananyasaras/obsidian-linter, file src/rules/capitalize-headings.ts, strictErrors 10, deduped true.
+2026-12-22 23:20:22 UTC  harvest.enqueued: fileId 2e6dca46750c, repo ananyasaras/obsidian-linter, file src/rules/move-tags-to-yaml.ts, strictErrors 10, deduped true.
+2026-12-22 23:20:22 UTC  harvest.enqueued: fileId 001c32bf8994, repo ananyasaras/obsidian-linter, file src/rules/rule-builder.ts, strictErrors 10, deduped true.
+2026-12-22 23:20:22 UTC  harvest.enqueued: fileId c997b6f61194, repo ananyasaras/obsidian-linter, file src/rules/dedupe-yaml-array-values.ts, strictErrors 15, deduped true.
+2026-12-22 23:20:22 UTC  harvest.enqueued: fileId 99f8f1d00b40, repo ananyasaras/obsidian-linter, file src/rules/move-inline-fields-to-yaml.ts, strictErrors 15, deduped true.
+2026-12-22 23:20:22 UTC  harvest.enqueued: fileId 2b69a2b02c65, repo ananyasaras/obsidian-linter, file src/rules/sort-yaml-array-values.ts, strictErrors 15, deduped true.
+2026-12-22 23:20:22 UTC  harvest.enqueued: fileId 720b8f6a7b79, repo ananyasaras/obsidian-linter, file src/rules/trailing-spaces.ts, strictErrors 15, deduped true.
+2026-12-22 23:20:22 UTC  harvest.enqueued: fileId fc28cf5372d5, repo ananyasaras/obsidian-linter, file src/rules/remove-space-around-characters.ts, strictErrors 16, deduped true.
+2026-12-22 23:20:22 UTC  harvest.enqueued: fileId 278ae851b966, repo ananyasaras/obsidian-linter, file src/rules/yaml-title-alias.ts, strictErrors 18, deduped true.
+2026-12-22 23:20:22 UTC  harvest.enqueued: fileId ec13f83a1cb0, repo ananyasaras/obsidian-linter, file src/rules/format-yaml-arrays.ts, strictErrors 19, deduped true.
+2026-12-22 23:20:22 UTC  harvest.enqueued: fileId 7258134a6637, repo ananyasaras/obsidian-linter, file src/rules/yaml-timestamp.ts, strictErrors 20, deduped true.
+2026-12-22 23:20:22 UTC  harvest.enqueued: fileId ae15384e02c3, repo ananyasaras/obsidian-linter, file src/rules/yaml-key-sort.ts, strictErrors 22, deduped true.
+2026-12-22 23:20:22 UTC  harvest.enqueued: fileId 5a22e90eb149, repo ananyasaras/obsidian-linter, file src/main.ts, strictErrors 63, deduped true.
+2026-12-22 23:20:22 UTC  harvest.enqueued: fileId 7405d5469ddf, repo ananyasaras/obsidian-linter, file src/utils/mdast.ts, strictErrors 140, deduped true.
+2026-12-22 23:20:22 UTC  harvest.enqueued: fileId 6a7194052b87, repo ananyasaras/obsidian-linter, file __tests__/yaml-string-to-array.test.ts, strictErrors 3, deduped true.
+2026-12-22 23:20:22 UTC  harvest.enqueued: fileId 689af59e215f, repo ananyasaras/obsidian-linter, file __integration__/main.test.ts, strictErrors 11, deduped true.
+2026-12-22 23:20:24 UTC  Checked pull request 9: CI pending, gate NONE.
+2026-12-22 23:20:26 UTC  Checked pull request 16: CI pending, gate NONE.
+2026-12-22 23:20:27 UTC  Checked pull request 17: CI red, gate NONE.
+2026-12-22 23:20:33 UTC  night.sync: repo ananyasaras/obsidian-linter, result synced.
+2026-12-22 23:20:33 UTC  ananyasaras/obsidian-linter is idle after cycle 1.
+2026-12-22 23:20:33 UTC  Started working on ananyasaras/express-openapi-validator.
+2026-12-22 23:20:37 UTC  Found 14 files with strict-only errors in ananyasaras/express-openapi-validator.
+2026-12-22 23:20:37 UTC  harvest.enqueued: fileId 5151213d4613, repo ananyasaras/express-openapi-validator, file src/framework/openapi.schema.validator.ts, strictErrors 1, deduped true.
+2026-12-22 23:20:37 UTC  harvest.enqueued: fileId 0bcd41ae8377, repo ananyasaras/express-openapi-validator, file typings/index.d.ts, strictErrors 1, deduped true.
+2026-12-22 23:20:37 UTC  harvest.enqueued: fileId 1987b4f2337c, repo ananyasaras/express-openapi-validator, file src/framework/types.ts, strictErrors 3, deduped true.
+2026-12-22 23:20:37 UTC  harvest.enqueued: fileId 03a051504bd8, repo ananyasaras/express-openapi-validator, file src/middlewares/openapi.metadata.ts, strictErrors 6, deduped true.
+2026-12-22 23:20:37 UTC  harvest.enqueued: fileId ee9dc9146116, repo ananyasaras/express-openapi-validator, file src/middlewares/util.ts, strictErrors 11, deduped true.
+2026-12-22 23:20:37 UTC  harvest.enqueued: fileId c26a2a1455c4, repo ananyasaras/express-openapi-validator, file src/middlewares/parsers/schema.parse.ts, strictErrors 12, deduped true.
+2026-12-22 23:20:37 UTC  harvest.enqueued: fileId 84abf329c769, repo ananyasaras/express-openapi-validator, file src/resolvers.ts, strictErrors 13, deduped true.
+2026-12-22 23:20:37 UTC  harvest.enqueued: fileId 73e2bc265402, repo ananyasaras/express-openapi-validator, file src/middlewares/openapi.request.validator.ts, strictErrors 21, deduped true.
+2026-12-22 23:20:37 UTC  harvest.enqueued: fileId 3085104753b5, repo ananyasaras/express-openapi-validator, file src/middlewares/openapi.response.validator.ts, strictErrors 21, deduped true.
+2026-12-22 23:20:37 UTC  harvest.enqueued: fileId 8f9ca1e4a2d9, repo ananyasaras/express-openapi-validator, file src/framework/ajv/index.ts, strictErrors 23, deduped true.
+2026-12-22 23:20:37 UTC  harvest.enqueued: fileId 1fe7b07205da, repo ananyasaras/express-openapi-validator, file src/openapi.validator.ts, strictErrors 24, deduped true.
+2026-12-22 23:20:37 UTC  harvest.enqueued: fileId afdb6937c5bd, repo ananyasaras/express-openapi-validator, file src/framework/modded.express.mung.ts, strictErrors 43, deduped true.
+2026-12-22 23:20:37 UTC  harvest.enqueued: fileId 8cee779386f3, repo ananyasaras/express-openapi-validator, file src/middlewares/parsers/schema.preprocessor.ts, strictErrors 51, deduped true.
+2026-12-22 23:20:37 UTC  harvest.enqueued: fileId 09e378f449e7, repo ananyasaras/express-openapi-validator, file src/middlewares/parsers/req.parameter.mutator.ts, strictErrors 53, deduped true.
+2026-12-22 23:20:38 UTC  Checked pull request 3: CI red, gate NONE.
+2026-12-22 23:20:39 UTC  Checked pull request 8: CI red, gate NONE.
+2026-12-22 23:20:39 UTC  step.start: fileId 03a051504bd8, step prepare, attempt 0.
+2026-12-22 23:20:39 UTC  03a051504bd8 moved from queued to fixing.
+2026-12-22 23:20:41 UTC  step.start: fileId 03a051504bd8, step fix, attempt 0.
+2026-12-22 23:20:44 UTC  Fixer started on 03a051504bd8 (attempt 0, 6 errors).
