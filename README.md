@@ -215,8 +215,7 @@ cp .env.example .env   # GitHub and SonarQube tokens go here; never commit it
 - **[Omega](https://github.com/future-agi/omega)** runs the agents, handoffs, checkpoints and durable queue.
 - **[SonarQube Cloud](https://sonarcloud.io)** gates this repository's `main` and every fix pull request.
 - **Models, through Tirion:** Claude Sonnet 5.5 and GPT-6 Luna for fixes; `qwen3:4b` locally through Ollama for triage.
-- **Other AI tools:** Claude Code, for early scouting, the morning report totals fix, test configuration and submission
-  cleanup; and Claude, for planning, the morning report page design, the explainer videos and this README.
+- **Other AI tools:** Claude for explainer videos
 
 ## License
 
