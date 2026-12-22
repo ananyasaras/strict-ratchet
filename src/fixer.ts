@@ -125,7 +125,7 @@ export function writeTask(path: string, text: string): void {
   writeFileSync(path, text);
 }
 
-export const FIXER_BASE_MODEL = "claude-sonnet-5-5";
+export const FIXER_BASE_MODEL = "gpt-6-luna";
 export const FIXER_EFFORT = "high";
 export const NESTED_TIRION_MESSAGE = "run this from a normal terminal, not inside a Tirion session";
 

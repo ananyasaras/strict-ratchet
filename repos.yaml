@@ -3,8 +3,8 @@ forks:
   - repo: ananyasaras/obsidian-linter
     sonar_org: ananyasaras
     sonar_project: ananyasaras_obsidian-linter
-    provider_profile: claude-plan
+    provider_profile: chatgpt
   - repo: ananyasaras/express-openapi-validator
     sonar_org: ananyasaras
     sonar_project: "ananyasaras_express-openapi-validator"
-    provider_profile: claude-plan
+    provider_profile: chatgpt
