@@ -11,3 +11,6 @@ dist
 runs/state
 demo/
 scout/
+.claude/settings.local.json
+.claude/
+.github/hooks/
