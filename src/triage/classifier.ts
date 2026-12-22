@@ -64,18 +64,28 @@ export class OmegaClassifier implements Classifier {
 /** Used when the model is down: unclear files go to the Fixer, and the Verifier and gate still decide. */
 export const sendToFixer: Classifier = { classify: async () => "fix" };
 
+/** One probe waits up to 15 s; a failed one is retried once after 5 s. */
+export const PROBE_TIMEOUT_MS = 15_000;
+export const PROBE_RETRY_MS = 5_000;
+
 let cached: { baseUrl: string; classifier: Classifier } | undefined;
 
 /** Checks once per process that Ollama answers; logs the outcome and picks the classifier. */
-export async function createTriageClassifier(log: RunLog, baseUrl = OLLAMA_BASE_URL, doFetch: typeof fetch = fetch): Promise<Classifier> {
+export async function createTriageClassifier(log: RunLog, baseUrl = OLLAMA_BASE_URL, doFetch: typeof fetch = fetch, retryMs = PROBE_RETRY_MS): Promise<Classifier> {
   if (cached?.baseUrl === baseUrl) return cached.classifier;
   let up = false;
-  try {
-    up = (await doFetch(`${baseUrl}/api/tags`, { signal: AbortSignal.timeout(3000) })).ok;
-  } catch {
-    up = false;
+  let error = "";
+  for (let attempt = 0; attempt < 2 && !up; attempt += 1) {
+    if (attempt > 0) await new Promise<void>((r) => setTimeout(r, retryMs));
+    try {
+      const res = await doFetch(`${baseUrl}/api/tags`, { signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
+      up = res.ok;
+      if (!up) error = `HTTP ${res.status}`;
+    } catch (e) {
+      error = e instanceof Error ? e.message : String(e);
+    }
   }
-  log.append(up ? "triage.model_up" : "triage.model_down", { model: OLLAMA_MODEL, baseUrl, fallback: up ? null : "unclear files go to the fixer" });
+  log.append(up ? "triage.model_up" : "triage.model_down", { model: OLLAMA_MODEL, baseUrl, ...(up ? {} : { error }), fallback: up ? null : "unclear files go to the fixer" });
   const classifier = up ? new OmegaClassifier(ollamaAsk(baseUrl)) : sendToFixer;
   cached = { baseUrl, classifier };
   return classifier;

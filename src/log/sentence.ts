@@ -48,9 +48,19 @@ export function sentence(event: string, data: Record<string, unknown>): string {
 
 const pad = (n: number): string => String(n).padStart(2, "0");
 
-/** Local date and time, e.g. 2026-12-21 18:03:42. */
+/** Local date, time and zone, e.g. 2026-12-21 18:03:42 IST; UTC when the machine has no zone. */
 export function localStamp(d: Date): string {
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())} ${zoneName(d)}`;
+}
+
+function zoneName(d: Date): string {
+  try {
+    const part = new Intl.DateTimeFormat("en-US", { timeZoneName: "short" }).formatToParts(d).find((p) => p.type === "timeZoneName")?.value;
+    if (part) return part === "GMT" && d.getTimezoneOffset() === 0 && !process.env["TZ"] ? "UTC" : part;
+  } catch {
+    // fall through
+  }
+  return "UTC";
 }
 
 /** Heartbeats arrive every minute; the readable log keeps one every ten. */

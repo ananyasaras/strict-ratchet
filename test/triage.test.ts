@@ -74,9 +74,9 @@ describe("createTriageClassifier", () => {
     resetTriageClassifier();
     const l = log();
     const down = (async () => { throw new Error("refused"); }) as typeof fetch;
-    const c = await createTriageClassifier(l.log, "http://down:1", down);
+    const c = await createTriageClassifier(l.log, "http://down:1", down, 0);
     expect(await c.classify("p")).toBe("fix");
-    expect(await createTriageClassifier(l.log, "http://down:1", down)).toBe(c);
+    expect(await createTriageClassifier(l.log, "http://down:1", down, 0)).toBe(c);
     expect(l.events).toEqual(["triage.model_down"]);
   });
   it("uses the model when Ollama answers", async () => {

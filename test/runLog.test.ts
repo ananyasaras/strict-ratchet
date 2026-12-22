@@ -52,7 +52,7 @@ describe("RunLog", () => {
     }
     log.append("something.new", { detail: "x" });
     const lines = readFileSync(p.replace(/\.jsonl$/, ".log"), "utf8").trim().split("\n");
-    expect(lines[0]).toMatch(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d {2}Fixer started on abc \(attempt 0, 3 errors\)\.$/);
+    expect(lines[0]).toMatch(/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d [A-Za-z0-9+:-]+ {2}Fixer started on abc \(attempt 0, 3 errors\)\.$/);
     expect(lines.filter((l) => l.includes("Still running"))).toHaveLength(2);
     expect(lines.at(-1)).toMatch(/something\.new: detail x\.$/);
     expect(readFileSync(p, "utf8").trim().split("\n")).toHaveLength(14);

@@ -24,18 +24,21 @@ export function buildBoard({ stateDir, runsDir }) {
 
   const files = [];
   for (const l of bullets("Files ratcheted")) {
-    const [, file, repo] = head(l);
-    files.push({ file, repo, state: "merged", errors: Number(l.match(/: (\d+) strict error/)[1]), pr: pr(l), model: modelOf(l) });
+    const [, file, repo] = head(l) ?? [];
+    if (!file) continue;
+    files.push({ file, repo, state: "merged", errors: Number(l.match(/: (\d+) strict error/)?.[1] ?? 0), pr: pr(l), model: modelOf(l) });
   }
   for (const l of bullets("PRs waiting for you")) {
-    const [, file, repo] = head(l);
+    const [, file, repo] = head(l) ?? [];
+    if (!file) continue;
     const m = l.match(/\((\w+)\): (.*)$/);
-    files.push({ file, repo, state: "waiting", reason: clean(m[2]), pr: pr(l), model: modelOf(l) });
+    files.push({ file, repo, state: "waiting", reason: clean(m?.[2] ?? ""), pr: pr(l), model: modelOf(l) });
   }
   for (const l of bullets("Parked items")) {
-    const [, file, repo] = head(l);
-    const m = l.match(/\*\*(\w+)\*\*: (.*)$/);
-    files.push({ file, repo, state: "parked", code: m[1], reason: clean(m[2]), pr: pr(l), model: modelOf(l) });
+    const [, file, repo] = head(l) ?? [];
+    if (!file) continue;
+    const m = l.match(/\*\*(\w+)\*\*(?: \([^)]*\))?: (.*)$/);
+    files.push({ file, repo, state: "parked", code: m?.[1] ?? "fixer_failed", reason: clean(m?.[2] ?? ""), pr: pr(l), model: modelOf(l) });
   }
   function clean(s) {
     return s.replace(/, (?:provider n\/a\/model n\/a|(?:anthropic|chatgpt|openai|ollama)\/[\w.-]+).*$/, "").replace(/, no PR$/, "").trim();
