@@ -1,0 +1,203 @@
+# Filtered view of runs/2026-12-22T17-05-39-737Z.log (the full log is unchanged next to this file).
+# Removed only repeated idle-cycle lines: harvest re-checks marked 'deduped true', PR polls, sync and idle messages.
+# Made with: grep -vE 'deduped true|Checked pull request|is idle after cycle|Started working on|night.sync|Found [0-9]+ files with strict-only errors' runs/2026-12-22T17-05-39-737Z.log
+2026-12-22 22:35:49 GMT+5:30  Night shift started for 6 hours, until 2026-12-22T23:05:49.749Z, on ananyasaras/obsidian-linter, ananyasaras/express-openapi-validator.
+2026-12-22 22:35:58 GMT+5:30  ananyasaras/obsidian-linter starts with 467 strict-only errors.
+2026-12-22 22:36:02 GMT+5:30  ananyasaras/express-openapi-validator starts with 291 strict-only errors.
+2026-12-22 22:36:10 GMT+5:30  The local triage model answered, so unclear files will be asked about.
+2026-12-22 22:36:20 GMT+5:30  step.start: fileId f09335f87c5c, step prepare, attempt 0.
+2026-12-22 22:36:20 GMT+5:30  f09335f87c5c moved from queued to fixing.
+2026-12-22 22:36:27 GMT+5:30  step.start: fileId f09335f87c5c, step fix, attempt 0.
+2026-12-22 22:36:33 GMT+5:30  Fixer started on f09335f87c5c (attempt 0, 1 errors).
+2026-12-22 22:36:49 GMT+5:30  Still running, 359 minutes left.
+2026-12-22 22:37:00 GMT+5:30  Fixer finished on f09335f87c5c with status ok.
+2026-12-22 22:37:00 GMT+5:30  Saved the patch for f09335f87c5c.
+2026-12-22 22:37:00 GMT+5:30  step.start: fileId f09335f87c5c, step verify, attempt 0.
+2026-12-22 22:37:35 GMT+5:30  Verification of f09335f87c5c passed.
+2026-12-22 22:37:35 GMT+5:30  f09335f87c5c moved from fixing to patched.
+2026-12-22 22:37:35 GMT+5:30  step.start: fileId f09335f87c5c, step publish, attempt 0.
+2026-12-22 22:37:35 GMT+5:30  f09335f87c5c moved from patched to pushed.
+2026-12-22 22:37:38 GMT+5:30  Pushed branch ratchet/f09335f87c5c.
+2026-12-22 22:37:38 GMT+5:30  f09335f87c5c moved from pushed to pr_open.
+2026-12-22 22:37:43 GMT+5:30  Pull request 30 is ready: https://github.com/ananyasaras/obsidian-linter/pull/30.
+2026-12-22 22:37:43 GMT+5:30  f09335f87c5c moved from pr_open to gate_pending.
+2026-12-22 22:37:43 GMT+5:30  step.start: fileId f09335f87c5c, step gate, attempt 0.
+2026-12-22 22:40:26 GMT+5:30  SonarQube gate for pull request 30 is OK.
+2026-12-22 22:40:27 GMT+5:30  Merging f09335f87c5c.
+2026-12-22 22:40:27 GMT+5:30  f09335f87c5c moved from gate_pending to merged.
+2026-12-22 22:40:32 GMT+5:30  Merged pull request 30.
+2026-12-22 22:40:32 GMT+5:30  step.start: fileId bc5084cafad5, step prepare, attempt 0.
+2026-12-22 22:40:32 GMT+5:30  bc5084cafad5 moved from queued to fixing.
+2026-12-22 22:40:41 GMT+5:30  step.start: fileId bc5084cafad5, step fix, attempt 0.
+2026-12-22 22:40:47 GMT+5:30  Fixer started on bc5084cafad5 (attempt 0, 1 errors).
+2026-12-22 22:41:29 GMT+5:30  Fixer finished on bc5084cafad5 with status ok.
+2026-12-22 22:41:29 GMT+5:30  Saved the patch for bc5084cafad5.
+2026-12-22 22:41:29 GMT+5:30  step.start: fileId bc5084cafad5, step verify, attempt 0.
+2026-12-22 22:42:02 GMT+5:30  Verification of bc5084cafad5 passed.
+2026-12-22 22:42:02 GMT+5:30  bc5084cafad5 moved from fixing to patched.
+2026-12-22 22:42:02 GMT+5:30  step.start: fileId bc5084cafad5, step publish, attempt 0.
+2026-12-22 22:42:02 GMT+5:30  bc5084cafad5 moved from patched to pushed.
+2026-12-22 22:42:06 GMT+5:30  Pushed branch ratchet/bc5084cafad5.
+2026-12-22 22:42:06 GMT+5:30  bc5084cafad5 moved from pushed to pr_open.
+2026-12-22 22:42:09 GMT+5:30  Pull request 31 is ready: https://github.com/ananyasaras/obsidian-linter/pull/31.
+2026-12-22 22:42:09 GMT+5:30  bc5084cafad5 moved from pr_open to gate_pending.
+2026-12-22 22:42:09 GMT+5:30  step.start: fileId bc5084cafad5, step gate, attempt 0.
+2026-12-22 22:42:52 GMT+5:30  flow.error: fileId bc5084cafad5, error Error: workflow failed: {"error":"fetch failed"}.
+2026-12-22 22:42:52 GMT+5:30  Error in ananyasaras/obsidian-linter during run: workflow failed: {"error":"fetch failed"}.
+2026-12-22 22:42:52 GMT+5:30  ananyasaras/obsidian-linter is error after cycle 1.
+2026-12-22 22:43:02 GMT+5:30  step.start: fileId d1ac7acd0761, step prepare, attempt 0.
+2026-12-22 22:43:02 GMT+5:30  d1ac7acd0761 moved from queued to fixing.
+2026-12-22 22:43:04 GMT+5:30  step.start: fileId d1ac7acd0761, step fix, attempt 0.
+2026-12-22 22:43:06 GMT+5:30  Fixer started on d1ac7acd0761 (attempt 0, 1 errors).
+2026-12-22 22:43:26 GMT+5:30  Fixer finished on d1ac7acd0761 with status ok.
+2026-12-22 22:43:26 GMT+5:30  Saved the patch for d1ac7acd0761.
+2026-12-22 22:43:26 GMT+5:30  step.start: fileId d1ac7acd0761, step verify, attempt 0.
+2026-12-22 22:43:44 GMT+5:30  Verification of d1ac7acd0761 passed.
+2026-12-22 22:43:44 GMT+5:30  d1ac7acd0761 moved from fixing to patched.
+2026-12-22 22:43:44 GMT+5:30  step.start: fileId d1ac7acd0761, step publish, attempt 0.
+2026-12-22 22:43:44 GMT+5:30  d1ac7acd0761 moved from patched to pushed.
+2026-12-22 22:43:47 GMT+5:30  Pushed branch ratchet/d1ac7acd0761.
+2026-12-22 22:43:47 GMT+5:30  d1ac7acd0761 moved from pushed to pr_open.
+2026-12-22 22:43:51 GMT+5:30  Pull request 14 is ready: https://github.com/ananyasaras/express-openapi-validator/pull/14.
+2026-12-22 22:43:51 GMT+5:30  d1ac7acd0761 moved from pr_open to gate_pending.
+2026-12-22 22:43:51 GMT+5:30  step.start: fileId d1ac7acd0761, step gate, attempt 0.
+2026-12-22 22:45:34 GMT+5:30  SonarQube gate for pull request 14 is OK.
+2026-12-22 22:45:35 GMT+5:30  Merging d1ac7acd0761.
+2026-12-22 22:45:35 GMT+5:30  d1ac7acd0761 moved from gate_pending to merged.
+2026-12-22 22:45:40 GMT+5:30  Merged pull request 14.
+2026-12-22 22:45:40 GMT+5:30  step.start: fileId 03a051504bd8, step prepare, attempt 0.
+2026-12-22 22:45:40 GMT+5:30  03a051504bd8 moved from queued to fixing.
+2026-12-22 22:45:44 GMT+5:30  step.start: fileId 03a051504bd8, step fix, attempt 0.
+2026-12-22 22:45:46 GMT+5:30  Fixer started on 03a051504bd8 (attempt 0, 6 errors).
+2026-12-22 22:46:28 GMT+5:30  Fixer finished on 03a051504bd8 with status failed.
+2026-12-22 22:46:28 GMT+5:30  03a051504bd8 moved from fixing to parked.
+2026-12-22 22:46:28 GMT+5:30  item 03a051504bd8 stopped as parked: fixer failed: exit 1
+2026-12-22 22:46:28 GMT+5:30  step.start: fileId 196a53fc43db, step prepare, attempt 0.
+2026-12-22 22:46:28 GMT+5:30  196a53fc43db moved from queued to fixing.
+2026-12-22 22:46:31 GMT+5:30  step.start: fileId 196a53fc43db, step fix, attempt 0.
+2026-12-22 22:46:33 GMT+5:30  Fixer started on 196a53fc43db (attempt 0, 7 errors).
+2026-12-22 22:46:49 GMT+5:30  Still running, 349 minutes left.
+2026-12-22 22:47:06 GMT+5:30  Fixer finished on 196a53fc43db with status ok.
+2026-12-22 22:47:06 GMT+5:30  Saved the patch for 196a53fc43db.
+2026-12-22 22:47:06 GMT+5:30  step.start: fileId 196a53fc43db, step verify, attempt 0.
+2026-12-22 22:47:26 GMT+5:30  Verification of 196a53fc43db failed: transpiled JS differs.
+2026-12-22 22:47:26 GMT+5:30  item 196a53fc43db stopped as retry: transpiled JS differs; retrying once with the evidence
+2026-12-22 22:47:26 GMT+5:30  step.start: fileId 196a53fc43db, step prepare, attempt 1.
+2026-12-22 22:47:26 GMT+5:30  step.start: fileId 196a53fc43db, step fix, attempt 1.
+2026-12-22 22:47:26 GMT+5:30  Fixer started on 196a53fc43db (attempt 1, 7 errors).
+2026-12-22 22:48:36 GMT+5:30  Fixer finished on 196a53fc43db with status ok.
+2026-12-22 22:48:36 GMT+5:30  Saved the patch for 196a53fc43db.
+2026-12-22 22:48:36 GMT+5:30  step.start: fileId 196a53fc43db, step verify, attempt 1.
+2026-12-22 22:48:53 GMT+5:30  Verification of 196a53fc43db passed.
+2026-12-22 22:48:53 GMT+5:30  196a53fc43db moved from fixing to patched.
+2026-12-22 22:48:53 GMT+5:30  step.start: fileId 196a53fc43db, step publish, attempt 1.
+2026-12-22 22:48:53 GMT+5:30  196a53fc43db moved from patched to pushed.
+2026-12-22 22:48:56 GMT+5:30  Pushed branch ratchet/196a53fc43db.
+2026-12-22 22:48:56 GMT+5:30  196a53fc43db moved from pushed to pr_open.
+2026-12-22 22:49:00 GMT+5:30  Pull request 15 is ready: https://github.com/ananyasaras/express-openapi-validator/pull/15.
+2026-12-22 22:49:00 GMT+5:30  196a53fc43db moved from pr_open to gate_pending.
+2026-12-22 22:49:00 GMT+5:30  step.start: fileId 196a53fc43db, step gate, attempt 1.
+2026-12-22 22:50:43 GMT+5:30  SonarQube gate for pull request 15 is OK.
+2026-12-22 22:51:04 GMT+5:30  Merging 196a53fc43db.
+2026-12-22 22:51:04 GMT+5:30  196a53fc43db moved from gate_pending to merged.
+2026-12-22 22:51:10 GMT+5:30  Merged pull request 15.
+2026-12-22 22:51:10 GMT+5:30  ananyasaras/express-openapi-validator is working after cycle 1.
+2026-12-22 22:53:08 GMT+5:30  Pull request 31 was merged (merged on re-poll: all checks green).
+2026-12-22 22:53:18 GMT+5:30  step.start: fileId 95e68253d19e, step prepare, attempt 0.
+2026-12-22 22:53:18 GMT+5:30  95e68253d19e moved from queued to fixing.
+2026-12-22 22:53:26 GMT+5:30  step.start: fileId 95e68253d19e, step fix, attempt 0.
+2026-12-22 22:53:33 GMT+5:30  Fixer started on 95e68253d19e (attempt 0, 5 errors).
+2026-12-22 22:54:09 GMT+5:30  Fixer finished on 95e68253d19e with status ok.
+2026-12-22 22:54:09 GMT+5:30  Saved the patch for 95e68253d19e.
+2026-12-22 22:54:09 GMT+5:30  step.start: fileId 95e68253d19e, step verify, attempt 0.
+2026-12-22 22:54:42 GMT+5:30  Verification of 95e68253d19e passed.
+2026-12-22 22:54:42 GMT+5:30  95e68253d19e moved from fixing to patched.
+2026-12-22 22:54:42 GMT+5:30  step.start: fileId 95e68253d19e, step publish, attempt 0.
+2026-12-22 22:54:42 GMT+5:30  95e68253d19e moved from patched to pushed.
+2026-12-22 22:54:45 GMT+5:30  Pushed branch ratchet/95e68253d19e.
+2026-12-22 22:54:45 GMT+5:30  95e68253d19e moved from pushed to pr_open.
+2026-12-22 22:54:49 GMT+5:30  Pull request 32 is ready: https://github.com/ananyasaras/obsidian-linter/pull/32.
+2026-12-22 22:54:49 GMT+5:30  95e68253d19e moved from pr_open to gate_pending.
+2026-12-22 22:54:49 GMT+5:30  step.start: fileId 95e68253d19e, step gate, attempt 0.
+2026-12-22 22:56:49 GMT+5:30  Still running, 339 minutes left.
+2026-12-22 22:57:53 GMT+5:30  SonarQube gate for pull request 32 is OK.
+2026-12-22 22:58:14 GMT+5:30  Merging 95e68253d19e.
+2026-12-22 22:58:14 GMT+5:30  95e68253d19e moved from gate_pending to merged.
+2026-12-22 22:58:18 GMT+5:30  Merged pull request 32.
+2026-12-22 22:58:18 GMT+5:30  step.start: fileId ff66b64a03f3, step prepare, attempt 0.
+2026-12-22 22:58:18 GMT+5:30  ff66b64a03f3 moved from queued to fixing.
+2026-12-22 22:58:26 GMT+5:30  step.start: fileId ff66b64a03f3, step fix, attempt 0.
+2026-12-22 22:58:33 GMT+5:30  Fixer started on ff66b64a03f3 (attempt 0, 8 errors).
+2026-12-22 22:58:55 GMT+5:30  Fixer finished on ff66b64a03f3 with status ok.
+2026-12-22 22:58:55 GMT+5:30  Saved the patch for ff66b64a03f3.
+2026-12-22 22:58:55 GMT+5:30  step.start: fileId ff66b64a03f3, step verify, attempt 0.
+2026-12-22 22:59:35 GMT+5:30  Verification of ff66b64a03f3 passed.
+2026-12-22 22:59:35 GMT+5:30  ff66b64a03f3 moved from fixing to patched.
+2026-12-22 22:59:35 GMT+5:30  step.start: fileId ff66b64a03f3, step publish, attempt 0.
+2026-12-22 22:59:35 GMT+5:30  ff66b64a03f3 moved from patched to pushed.
+2026-12-22 22:59:38 GMT+5:30  Pushed branch ratchet/ff66b64a03f3.
+2026-12-22 22:59:38 GMT+5:30  ff66b64a03f3 moved from pushed to pr_open.
+2026-12-22 22:59:41 GMT+5:30  Pull request 33 is ready: https://github.com/ananyasaras/obsidian-linter/pull/33.
+2026-12-22 22:59:41 GMT+5:30  ff66b64a03f3 moved from pr_open to gate_pending.
+2026-12-22 22:59:41 GMT+5:30  step.start: fileId ff66b64a03f3, step gate, attempt 0.
+2026-12-22 23:02:04 GMT+5:30  SonarQube gate for pull request 33 is OK.
+2026-12-22 23:02:05 GMT+5:30  Merging ff66b64a03f3.
+2026-12-22 23:02:05 GMT+5:30  ff66b64a03f3 moved from gate_pending to merged.
+2026-12-22 23:02:10 GMT+5:30  Merged pull request 33.
+2026-12-22 23:02:10 GMT+5:30  step.start: fileId 12791e959d87, step prepare, attempt 0.
+2026-12-22 23:02:10 GMT+5:30  12791e959d87 moved from queued to fixing.
+2026-12-22 23:02:18 GMT+5:30  step.start: fileId 12791e959d87, step fix, attempt 0.
+2026-12-22 23:02:24 GMT+5:30  Fixer started on 12791e959d87 (attempt 0, 9 errors).
+2026-12-22 23:03:00 GMT+5:30  Fixer finished on 12791e959d87 with status ok.
+2026-12-22 23:03:00 GMT+5:30  Saved the patch for 12791e959d87.
+2026-12-22 23:03:00 GMT+5:30  step.start: fileId 12791e959d87, step verify, attempt 0.
+2026-12-22 23:03:36 GMT+5:30  Verification of 12791e959d87 passed.
+2026-12-22 23:03:36 GMT+5:30  12791e959d87 moved from fixing to patched.
+2026-12-22 23:03:36 GMT+5:30  step.start: fileId 12791e959d87, step publish, attempt 0.
+2026-12-22 23:03:36 GMT+5:30  12791e959d87 moved from patched to pushed.
+2026-12-22 23:03:39 GMT+5:30  Pushed branch ratchet/12791e959d87.
+2026-12-22 23:03:39 GMT+5:30  12791e959d87 moved from pushed to pr_open.
+2026-12-22 23:03:42 GMT+5:30  Pull request 34 is ready: https://github.com/ananyasaras/obsidian-linter/pull/34.
+2026-12-22 23:03:42 GMT+5:30  12791e959d87 moved from pr_open to gate_pending.
+2026-12-22 23:03:42 GMT+5:30  step.start: fileId 12791e959d87, step gate, attempt 0.
+2026-12-22 23:06:06 GMT+5:30  SonarQube gate for pull request 34 is OK.
+2026-12-22 23:06:28 GMT+5:30  Merging 12791e959d87.
+2026-12-22 23:06:28 GMT+5:30  12791e959d87 moved from gate_pending to merged.
+2026-12-22 23:06:32 GMT+5:30  Merged pull request 34.
+2026-12-22 23:06:32 GMT+5:30  ananyasaras/obsidian-linter is working after cycle 3.
+2026-12-22 23:06:49 GMT+5:30  Still running, 329 minutes left.
+2026-12-22 23:16:57 GMT+5:30  Still running, 319 minutes left.
+2026-12-22 23:27:17 GMT+5:30  Still running, 309 minutes left.
+2026-12-22 23:37:34 GMT+5:30  Still running, 298 minutes left.
+2026-12-22 23:47:39 GMT+5:30  Still running, 288 minutes left.
+2026-12-22 23:57:42 GMT+5:30  Still running, 278 minutes left.
+2026-12-23 00:07:55 GMT+5:30  Still running, 268 minutes left.
+2026-12-23 00:18:30 GMT+5:30  Still running, 257 minutes left.
+2026-12-23 00:28:54 GMT+5:30  Still running, 247 minutes left.
+2026-12-23 00:39:41 GMT+5:30  Still running, 236 minutes left.
+2026-12-23 00:49:41 GMT+5:30  Still running, 226 minutes left.
+2026-12-23 01:00:01 GMT+5:30  Still running, 216 minutes left.
+2026-12-23 01:10:06 GMT+5:30  Still running, 206 minutes left.
+2026-12-23 01:20:06 GMT+5:30  Still running, 196 minutes left.
+2026-12-23 01:30:19 GMT+5:30  Still running, 186 minutes left.
+2026-12-23 01:40:21 GMT+5:30  Still running, 175 minutes left.
+2026-12-23 01:50:35 GMT+5:30  Still running, 165 minutes left.
+2026-12-23 02:00:44 GMT+5:30  Still running, 155 minutes left.
+2026-12-23 02:10:49 GMT+5:30  Still running, 145 minutes left.
+2026-12-23 02:20:58 GMT+5:30  Still running, 135 minutes left.
+2026-12-23 02:31:04 GMT+5:30  Still running, 125 minutes left.
+2026-12-23 02:41:13 GMT+5:30  Still running, 115 minutes left.
+2026-12-23 02:51:24 GMT+5:30  Still running, 104 minutes left.
+2026-12-23 03:01:38 GMT+5:30  Still running, 94 minutes left.
+2026-12-23 03:11:42 GMT+5:30  Still running, 84 minutes left.
+2026-12-23 03:21:57 GMT+5:30  Still running, 74 minutes left.
+2026-12-23 03:32:06 GMT+5:30  Still running, 64 minutes left.
+2026-12-23 03:42:19 GMT+5:30  Still running, 54 minutes left.
+2026-12-23 03:52:27 GMT+5:30  Still running, 43 minutes left.
+2026-12-23 04:02:37 GMT+5:30  Still running, 33 minutes left.
+2026-12-23 04:12:50 GMT+5:30  Still running, 23 minutes left.
+2026-12-23 04:22:55 GMT+5:30  Still running, 13 minutes left.
+2026-12-23 04:33:01 GMT+5:30  Still running, 3 minutes left.
+2026-12-23 04:35:50 GMT+5:30  Night shift ended after 995 cycles.
+2026-12-23 04:35:50 GMT+5:30  Morning report written to /home/ananya/strict-ratchet/runs/report-2026-12-22T23-05-50-084Z.md.
+2026-12-23 04:35:50 GMT+5:30  night.board: path /home/ananya/strict-ratchet/runs/board.html.
